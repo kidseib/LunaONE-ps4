@@ -196,6 +196,7 @@ int main()
     try
     {
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+        sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
         sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM);
         if (sceSysmoduleIsLoaded(ORBIS_SYSMODULE_RANDOM) < 0)
             throw std::runtime_error("Couldn't load the PS4 random-number module");
