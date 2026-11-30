@@ -30,6 +30,8 @@ void ConfigureTls(CURL* curl)
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
 #if defined(_WIN32) && defined(CURLSSLOPT_NATIVE_CA)
     curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#elif defined(__ORBIS__)
+    curl_easy_setopt(curl, CURLOPT_CAINFO, "/app0/cacert.pem");
 #endif
 }
 
