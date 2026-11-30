@@ -8,6 +8,7 @@
 #include "luna/recent_games.hpp"
 
 #include <orbis/Net.h>
+#include <orbis/NetCtl.h>
 #include <orbis/Sysmodule.h>
 #include <curl/curl.h>
 
@@ -184,7 +185,8 @@ int main()
     VideoOut display;
     if (!display.Open()) return 1;
     Controller controller;
-    const int user = sceUserServiceInitialize(nullptr);
+    std::uint32_t user_service_priority = 0x2ff;
+    const int user = sceUserServiceInitialize(&user_service_priority);
     if ((user < 0 && user != static_cast<int>(ORBIS_USER_SERVICE_ERROR_ALREADY_INITIALIZED)) ||
         controller.Open() < 0)
     {
@@ -196,6 +198,7 @@ int main()
     try
     {
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+        sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL);
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
         sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM);
         if (sceSysmoduleIsLoaded(ORBIS_SYSMODULE_RANDOM) < 0)
@@ -203,6 +206,9 @@ int main()
         const int network = sceNetInit();
         if (network < 0 && network != static_cast<int>(0x80410101))
             throw std::runtime_error("Couldn't initialize the PS4 network service");
+        const int network_control = sceNetCtlInit();
+        if (network_control < 0 && network_control != static_cast<int>(0x80412101))
+            throw std::runtime_error("Couldn't initialize PS4 network control");
 
         if (setenv("LUNAONE_DATA_DIR", "/data/lunaone", 0) != 0)
             throw std::runtime_error("Couldn't set the LunaONE storage path");
