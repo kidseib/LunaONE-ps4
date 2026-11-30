@@ -35,7 +35,7 @@ constexpr int kQualityDefaults = 1;
 template<class Range, class T>
 bool Contains(const Range& values, const T& value)
 {
-    return std::ranges::find(values, value) != std::ranges::end(values);
+    return std::find(values.begin(), values.end(), value) != values.end();
 }
 }
 
@@ -79,7 +79,7 @@ bool ValidPlaybackPreferences(const PlaybackPreferences& settings)
            Contains(Filters, settings.filter) &&
            (settings.profile == QualityProfile::None || Contains(QualityProfiles, settings.profile)) &&
            (settings.language.empty() || IsSupportedUiLanguage(settings.language)) &&
-           (settings.market.empty() || std::ranges::any_of(markets, [&](const auto& market) {
+           (settings.market.empty() || std::any_of(markets.begin(), markets.end(), [&](const auto& market) {
                return market.code == settings.market;
            }));
 }
@@ -285,7 +285,7 @@ std::vector<PlaybackChoice> PlaybackChoices(const PlaybackPreferences& settings,
     auto section = PlaybackSection::General;
     const auto append = [&]<class T>(const char* title, T PlaybackPreferences::*field,
                                     std::vector<T> values, std::vector<std::string> labels) {
-        const auto selected = std::ranges::find(values, settings.*field) - values.begin();
+        const auto selected = std::find(values.begin(), values.end(), settings.*field) - values.begin();
         choices.push_back({section, Tr(title), std::move(labels), static_cast<std::size_t>(selected),
             [field, values = std::move(values)](PlaybackPreferences& value, std::size_t index) {
                 value.*field = values.at(index);
@@ -305,7 +305,7 @@ std::vector<PlaybackChoice> PlaybackChoices(const PlaybackPreferences& settings,
     const auto effective = ResolvedPlaybackPreferences(settings);
     const auto video = [&]<class T>(const char* title, T PlaybackPreferences::*field,
                                    std::vector<T> values, std::vector<std::string> labels) {
-        const auto selected = std::ranges::find(values, effective.*field) - values.begin();
+        const auto selected = std::find(values.begin(), values.end(), effective.*field) - values.begin();
         choices.push_back({section, Tr(title), std::move(labels), static_cast<std::size_t>(selected),
             [field, values = std::move(values)](PlaybackPreferences& value, std::size_t index) {
                 value = ResolvedPlaybackPreferences(value);

@@ -948,7 +948,7 @@ void LibraryScene::LibraryMove(Move move)
         const std::size_t pages = (shown_.size() + kPageSize - 1) / kPageSize, page = first_ / kPageSize;
         if (shown_.size() > kPageSize && page > 0) order.push_back(kPrevious);
         if (shown_.size() > kPageSize && page + 1 < pages) order.push_back(kNext);
-        auto at = std::ranges::find(order, action_index_);
+        auto at = std::find(order.begin(), order.end(), action_index_);
         if (at == order.end()) at = order.begin();
         if (move == Move::Left && at != order.begin()) action_index_ = *(at - 1);
         else if (move == Move::Right && at + 1 != order.end()) action_index_ = *(at + 1);
@@ -1404,7 +1404,7 @@ void LibraryScene::SettingsMove(Move move)
         settings_motion_at_ = Clock::now();
     };
     const auto step = [&](int direction) {
-        auto at = std::ranges::find(targets, settings_row_);
+        auto at = std::find(targets.begin(), targets.end(), settings_row_);
         if (at == targets.end()) { if (!targets.empty()) settings_row_ = targets.front(); return; }
         if (direction < 0 && at != targets.begin()) settings_row_ = *(at - 1);
         if (direction > 0 && at + 1 != targets.end()) settings_row_ = *(at + 1);

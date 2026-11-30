@@ -214,7 +214,7 @@ int AnsweredH264PayloadType(const std::string& answer_sdp)
         const char* end = line.data() + line.size();
         const auto [stop, error] = std::from_chars(line.data() + prefix.size(), end, pt);
         if (error == std::errc{} && pt >= 0 && pt <= 127 &&
-            std::string_view(stop, end) == " H264/90000")
+            std::string_view(stop, static_cast<std::size_t>(end - stop)) == " H264/90000")
             return pt;
     }
     return -1;
