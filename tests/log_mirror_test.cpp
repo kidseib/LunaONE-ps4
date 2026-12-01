@@ -75,10 +75,16 @@ int main()
         ReadAll(base / "usb" / "LunaONE" / "ps4-runtime.device.log");
     assert(snapshot.find("version=test-build") != std::string::npos);
 
-    // Without a stick the journal keeps working and nothing throws.
+    // Without a stick the journal keeps working and nothing throws. The reason
+    // names the errno: alpha 6 printed "read_only(2)" for this case, but errno 2
+    // is ENOENT (the title's sandbox has no /mnt), and that wording sent the
+    // console investigation after the stick instead of the sandbox.
     assert(!EnableRuntimeLogMirror(
         {(base / "absent0").string()}, "ps4-runtime.log", &detail));
     assert(!RuntimeLogMirrorActive());
+    assert(detail.find("mkdir=") != std::string::npos);
+    assert(detail.find("ENOENT(2)") != std::string::npos);
+    assert(detail.find("read_only") == std::string::npos);
     LogRuntimeEvent("ps4", "without_stick", "value=1");
     assert(ReadAll(RuntimeJournalPath()).find("event=without_stick") !=
            std::string::npos);
