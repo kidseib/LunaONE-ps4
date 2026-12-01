@@ -27,7 +27,7 @@ commits both to `ps4-builds`. The console checklist that goes with a package is
 | Firmware/IP/heap diagnostics | cross-compiled | `boot_env`, `heap_report`, `memory_probe`, `curl_env` lines |
 | Device-code sign-in | cross-compiled, never run on hardware | needs alpha 6 log |
 | Catalog fetch | cross-compiled, never run on hardware | depends on sign-in |
-| Playback preferences | host-tested | `preferences_storage` test, `preferences.json` |
+| Playback preferences | host-tested | `preferences_storage` test, `playback_preferences.txt` |
 | WebRTC session (DTLS/SRTP, RTP) | never run on hardware | `lunaone_stream` builds; PSBox's PS4 notes warn about DTLS re-injection, TWCC flooding and MTU 1200 |
 | H.264 decode (FFmpeg software) | never run on hardware | FFmpeg 7.1.3 h264-only build; frame timing unknown |
 | Video present (VideoOut) | never run on hardware | 720p buffer path exists |
