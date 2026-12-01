@@ -264,8 +264,12 @@ if(LUNAONE_PS4)
     # native_https.cpp is built only into the PS4 executable: it is the
     # socket + Mbed TLS transport that does not depend on libcurl's multi
     # handle, and the desktop builds keep libcurl.
+    # Both decoder backends are ordinary translation units: the software path
+    # (FFmpeg) and the PS4 hardware path (libSceVideodec2, selected behind
+    # lunanx::video::VideoDecoder by app/src/stream/VideoDecoder.cpp).
     add_executable(lunaone_ps4 app/ps4/main.cpp app/ps4/dns.c app/ps4/selfcheck.cpp
-        app/src/core/native_https.cpp)
+        app/src/core/native_https.cpp
+        app/src/stream/VideoDecoder.cpp app/src/stream/Ps4VideoDecoder.cpp)
     target_compile_definitions(lunaone_ps4 PRIVATE LUNAONE_PS4_BUILD="${LUNAONE_PS4_VERSION}")
     target_include_directories(lunaone_ps4 PRIVATE app/src "${LUNAONE_PS4_FFMPEG_INCLUDE}")
     target_link_libraries(lunaone_ps4 PRIVATE LunaONE::Stream opus CURL::libcurl mbedtls mbedx509 mbedcrypto
