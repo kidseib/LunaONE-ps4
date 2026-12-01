@@ -188,6 +188,9 @@ void WriteReadableLine(const std::string& line)
                                  O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (g_readable_log_fd < 0)
             return;
+        // Rotation recreates the file, so the umask applies again; without
+        // this the copy returns to 0600 after the first 512 KiB.
+        (void)sceKernelFchmod(g_readable_log_fd, 0644);
     }
     const std::string record = line + '\n';
     std::size_t offset = 0;
