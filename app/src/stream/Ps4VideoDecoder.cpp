@@ -8,7 +8,7 @@
 // GPL-3.0-or-later), src/media/hw_decoder_ps4.cpp; the structures match
 // Orbis/Videodec2.h. PSBox is GPL-3.0-or-later, LunaONE is GPL-3.0-only, so the
 // adapted code is used under GPL-3.0 and PSBox's notice is kept here and in
-// THIRD_PARTY_NOTICES.md. LunaONE's queue, Frame and logging model replaces
+// docs/PSBOX-COMPARISON.md. LunaONE's queue, Frame and logging model replaces
 // PSBox's ring/consumer design; no PSBox code is copied wholesale.
 #include "stream/Ps4VideoDecoder.hpp"
 
@@ -28,6 +28,7 @@ extern "C"
 #include <sys/types.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -157,10 +158,29 @@ static_assert(sizeof(Vdec2Input) == 48);
 static_assert(sizeof(Vdec2Frame) == 32);
 static_assert(sizeof(Vdec2Output) == 56);
 
+// A frame buffer handed to sceVideodec2Decode stays referenced while the decoder
+// holds it as a picture and while a second access unit is in flight, so the ring
+// is DPB + pipeline depth - the same arithmetic PSBox uses when it keeps six.
+constexpr std::size_t kDpbFrames = 4;
+constexpr std::size_t kPipelineDepth = 2;
+constexpr std::size_t kFrameSlots = kDpbFrames + kPipelineDepth;
+static_assert(kFrameSlots >= kDpbFrames + 1);
+
 constexpr std::size_t kInputSlots = 8;
-constexpr std::size_t kFrameSlots = 4;
 constexpr std::size_t kInputSlotBytes = 1024 * 1024;
 constexpr std::size_t kDirectAlignment = 0x4000;
+
+// Health limits. A decoder that opens and then never produces a picture is the
+// failure mode this pass exists for: after these bounds the stream continues on
+// the software decoder instead of showing a frozen frame forever.
+constexpr int kMaximumConsecutiveErrors = 3;
+constexpr int kUnitsWithoutPicture = 90; // about 3 s at 30 fps
+constexpr int kMaximumResetsWithoutPicture = 3;
+
+// libSceVideodec2 returns NV12 (format 0) for the profiles Luna negotiates.
+// Anything else is reported and treated as a reason to fall back, rather than
+// sws_scale-ing NV12 over a different layout and showing wrong colours.
+constexpr std::uint32_t kNv12Format = 0;
 
 struct DirectBlock
 {
@@ -236,8 +256,14 @@ class Ps4HardwareDecoder final : public VideoDecoder
 
     const char* Backend() const override { return "sceVideodec2"; }
 
+    const char* FailureReason() const override
+    {
+        return failed_.load(std::memory_order_acquire) ? failure_pointer_ : nullptr;
+    }
+
     bool Submit(std::span<const std::uint8_t> bytes) override
     {
+        if (FailureReason()) return false;
         const auto now = Clock::now();
         std::lock_guard lock(mutex_);
         if (queue_.size() >= queue_limit_ || bytes.size() > MaximumBurstQueueBytes - queued_bytes_ ||
@@ -252,8 +278,8 @@ class Ps4HardwareDecoder final : public VideoDecoder
             pending_reset_ = true;
         }
         if (bytes.size() > MaximumBurstQueueBytes) return false;
-        // Until the decoder has a keyframe it cannot produce a picture; report it
-        // so the session asks Luna for one (same contract as the software path).
+        // Until the decoder holds a keyframe it cannot produce a picture; report
+        // it so the session asks Luna for one (same contract as software).
         if (needs_idr_ && !IsH264Keyframe(bytes)) return false;
         queue_.push_back({{bytes.begin(), bytes.end()}, now, generation_, pending_reset_});
         pending_reset_ = false;
@@ -270,6 +296,24 @@ class Ps4HardwareDecoder final : public VideoDecoder
     }
 
   private:
+    void Fail(const std::string& reason)
+    {
+        {
+            std::lock_guard lock(fail_mutex_);
+            if (failed_.load(std::memory_order_relaxed)) return;
+            failure_reason_ = reason;
+            failure_pointer_ = failure_reason_.c_str();
+            failed_.store(true, std::memory_order_release);
+        }
+        LogRuntimeEvent("video", "decoder_hardware_failed", "backend=sceVideodec2 reason=" + reason);
+    }
+
+    void CountUnitWithoutPicture()
+    {
+        if (++units_without_picture_ >= kUnitsWithoutPicture)
+            Fail("no_output after " + std::to_string(units_without_picture_) + " units");
+    }
+
     void Open()
     {
         // 720p and 1080p both fit; a title that negotiates 1080p is decoded
@@ -326,10 +370,10 @@ class Ps4HardwareDecoder final : public VideoDecoder
             config.maxLevel = preset.level;
             config.maxFrameWidth = kMaximumWidth;
             config.maxFrameHeight = preset.height;
-            config.maxDpbFrameCount = 4;
+            config.maxDpbFrameCount = static_cast<std::int32_t>(kDpbFrames);
             // Two access units in flight: one decodes while the other's picture is
             // handed to the renderer (PSBox measured 1080p decode-bound at depth 1).
-            config.decodePipelineDepth = 2;
+            config.decodePipelineDepth = static_cast<std::uint32_t>(kPipelineDepth);
             config.computeQueue = compute_queue_;
             config.cpuAffinityMask = 0x3F;
             config.cpuThreadPriority = 700;
@@ -365,13 +409,13 @@ class Ps4HardwareDecoder final : public VideoDecoder
         }
         for (auto& slot : frame_slots_)
         {
-            slot.size = (frame_bytes_ + frame_alignment_ - 1) & ~(frame_alignment_ - 1);
-            slot = AllocateDirect(slot.size);
+            slot = AllocateDirect((frame_bytes_ + frame_alignment_ - 1) & ~(frame_alignment_ - 1));
             if (!slot.address) throw std::runtime_error("videodec2 frame buffer allocation failed");
         }
 
         LogRuntimeEvent("video", "decoder_hardware", "backend=sceVideodec2 profile=" + std::to_string(profile_) +
             " level=" + std::to_string(level_) + " pipe=" + std::to_string(pipe_) +
+            " dpb=" + std::to_string(kDpbFrames) + " frame_slots=" + std::to_string(kFrameSlots) +
             " frame_bytes=" + std::to_string(frame_bytes_));
     }
 
@@ -421,6 +465,7 @@ class Ps4HardwareDecoder final : public VideoDecoder
             queued_bytes_ -= unit.bytes.size();
             lock.unlock();
             if (unit.reset) sceVideodec2Reset(decoder_);
+            if (FailureReason()) continue;
             DecodeOne(unit);
         }
     }
@@ -435,8 +480,10 @@ class Ps4HardwareDecoder final : public VideoDecoder
         input_slot_ = (input_slot_ + 1) % kInputSlots;
         std::memcpy(input_slot.address, unit.bytes.data(), unit.bytes.size());
 
+        // The frame slot is only retired once the decoder accepts the access
+        // unit: a refused unit (no SPS/IDR yet) writes nothing, and rotating
+        // anyway would hand the DPB a buffer it may still be referencing.
         auto& frame_slot = frame_slots_[frame_slot_];
-        frame_slot_ = (frame_slot_ + 1) % kFrameSlots;
 
         Vdec2Input input{};
         input.thisSize = sizeof(input);
@@ -453,26 +500,70 @@ class Ps4HardwareDecoder final : public VideoDecoder
         Vdec2Output output{};
         output.thisSize = sizeof(output);
         const int result = sceVideodec2Decode(decoder_, &input, &frame, &output);
+        if (frame.isAccepted) frame_slot_ = (frame_slot_ + 1) % kFrameSlots;
+
         if (result != 0 || output.isErrorFrame)
         {
-            // Reset and wait for an IDR rather than flushing: a decoded stream
-            // that hits one bad unit must not freeze on a stale picture.
+            // Reset and wait for an IDR rather than flushing; three resets with no
+            // picture in between mean the decoder cannot do this stream and the
+            // adaptive wrapper moves it to software.
             sceVideodec2Reset(decoder_);
             needs_idr_ = true;
+            if (++resets_without_picture_ >= kMaximumResetsWithoutPicture)
+            {
+                Fail("reset_loop resets=" + std::to_string(resets_without_picture_) +
+                     " rc=" + std::to_string(result));
+                return;
+            }
+            if (++consecutive_errors_ >= kMaximumConsecutiveErrors)
+            {
+                Fail("decode_errors=" + std::to_string(consecutive_errors_));
+                return;
+            }
             LogRuntimeEvent("video", "decode_error", "backend=sceVideodec2 rc=" + std::to_string(result) +
                 " error_frame=" + std::to_string(output.isErrorFrame));
+            CountUnitWithoutPicture();
             return;
         }
-        if (!output.isValid || output.pictureCount == 0) return;
+        consecutive_errors_ = 0;
+
+        if (!output.isValid || output.pictureCount == 0)
+        {
+            CountUnitWithoutPicture();
+            return;
+        }
+
+        if (output.frameFormat != kNv12Format)
+        {
+            // Named, once, then the stream continues on software: converting NV12
+            // over another layout would show wrong colours instead of a picture.
+            Fail("frame_format=" + std::to_string(output.frameFormat));
+            return;
+        }
+
+        if (!format_logged_)
+        {
+            format_logged_ = true;
+            LogRuntimeEvent("video", "decoder_frame", "backend=sceVideodec2 format=" +
+                std::to_string(output.frameFormat) + " width=" + std::to_string(output.frameWidth) +
+                " height=" + std::to_string(output.frameHeight) + " pitch=" + std::to_string(output.pitchBytes));
+        }
 
         auto decoded = Convert(output);
-        if (!decoded) return;
+        if (!decoded)
+        {
+            CountUnitWithoutPicture();
+            return;
+        }
+        resets_without_picture_ = 0;
+        units_without_picture_ = 0;
         std::lock_guard lock(mutex_);
         if (unit.generation == generation_) latest_ = std::move(decoded);
     }
 
     // libSceVideodec2 hands back NV12 in a pitched buffer; the renderer wants
-    // packed RGBA, so the same sws path the software decoder uses converts it.
+    // packed BGRA (the same layout the software decoder emits), so the sws call
+    // here mirrors SoftwareDecoder::DecodeUnit.
     std::shared_ptr<Frame> Convert(const Vdec2Output& output)
     {
         const int width = static_cast<int>(output.frameWidth);
@@ -484,8 +575,8 @@ class Ps4HardwareDecoder final : public VideoDecoder
 
         const std::uint8_t* planes[4] {base, base + static_cast<std::size_t>(pitch) * height, nullptr, nullptr};
         const int strides[4] {pitch, pitch, 0, 0};
-        scale_ = sws_getCachedContext(scale_, width, height, AV_PIX_FMT_NV12, width, height, AV_PIX_FMT_RGBA,
-                                      SWS_BILINEAR, nullptr, nullptr, nullptr);
+        scale_ = sws_getCachedContext(scale_, width, height, AV_PIX_FMT_NV12, width, height, AV_PIX_FMT_BGRA,
+                                      SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
         if (!scale_) return {};
 
         auto frame = std::make_shared<Frame>();
@@ -548,6 +639,15 @@ class Ps4HardwareDecoder final : public VideoDecoder
     std::size_t frame_slot_{};
     std::uint64_t pts_{};
     SwsContext* scale_{};
+
+    int consecutive_errors_{};
+    int units_without_picture_{};
+    int resets_without_picture_{};
+    bool format_logged_{};
+    std::mutex fail_mutex_;
+    std::string failure_reason_;
+    const char* failure_pointer_{};
+    std::atomic<bool> failed_{false};
 };
 } // namespace
 
