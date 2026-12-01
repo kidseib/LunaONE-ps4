@@ -64,15 +64,18 @@ set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 # wider than the 120-byte structure the PS4 kernel fills in. See the header.
 get_filename_component(_ps4_project_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(_ps4_abi "${_ps4_project_root}/app/ps4/ps4_abi.h")
-set(_ps4_flags "-fPIC -nostdlibinc -D_GNU_SOURCE -D__ORBIS__ -include \"${_ps4_abi}\"")
+# LUNAONE_PS4_VIDEODEC2 enables the libSceVideodec2 hardware H.264 path in
+# app/src/stream/Ps4VideoDecoder.cpp; the executable is linked against the stub
+# library below.
+set(_ps4_flags "-fPIC -nostdlibinc -D_GNU_SOURCE -D__ORBIS__ -DLUNAONE_PS4_VIDEODEC2 -include \"${_ps4_abi}\"")
 set(CMAKE_C_FLAGS_INIT "${_ps4_flags} -fshort-wchar -isystem \"${OO_PS4_TOOLCHAIN}/include\"")
 set(CMAKE_CXX_FLAGS_INIT "${_ps4_flags} -nostdinc++ -isystem \"${OO_PS4_TOOLCHAIN}/include/c++/v1\" -isystem \"${OO_PS4_TOOLCHAIN}/include\"")
 # --wrap=pthread_create routes every default-attribute thread through the 1 MB
 # stack wrapper in app/ps4/dns.c (PSBox's PS4 finding). CMake runs ld.lld
 # directly, so the option is spelled for the linker, not for a compiler driver.
 set(_ps4_link "<CMAKE_LINKER> -m elf_x86_64 -pie --script \"${OO_PS4_TOOLCHAIN}/link.x\" -L\"${OO_PS4_TOOLCHAIN}/lib\" --wrap=pthread_create <LINK_FLAGS> <OBJECTS> -o <TARGET>")
-set(CMAKE_C_LINK_EXECUTABLE "${_ps4_link} --start-group <LINK_LIBRARIES> -lc -lkernel -lSceNet --end-group \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
-set(CMAKE_CXX_LINK_EXECUTABLE "${_ps4_link} --start-group <LINK_LIBRARIES> -lc++ -lc++abi -lc -lkernel -lSceNet --end-group \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
+set(CMAKE_C_LINK_EXECUTABLE "${_ps4_link} --start-group <LINK_LIBRARIES> -lc -lkernel -lSceNet -lSceVideodec2 --end-group \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
+set(CMAKE_CXX_LINK_EXECUTABLE "${_ps4_link} --start-group <LINK_LIBRARIES> -lc++ -lc++abi -lc -lkernel -lSceNet -lSceVideodec2 --end-group \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
 
 set(CMAKE_FIND_ROOT_PATH "${OO_PS4_TOOLCHAIN}")
 if(LUNAONE_PS4_DEPENDENCIES)
@@ -82,23 +85,3 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
-
-# The PS4 executable is created later in CMakeLists.txt. Deferred until the
-# top-level directory has finished, this adds the media sources and, when the
-# SDK ships it, links libSceVideodec2 so the hardware H.264 decoder is compiled
-# in. Without the library the same source builds the software-only path.
-function(_lunaone_ps4_media_sources)
-    if(NOT TARGET lunaone_ps4)
-        return()
-    endif()
-    set(_ps4_app "${CMAKE_CURRENT_LIST_DIR}/../app/src/stream")
-    target_sources(lunaone_ps4 PRIVATE "${_ps4_app}/VideoDecoder.cpp" "${_ps4_app}/Ps4VideoDecoder.cpp")
-    find_library(LUNAONE_PS4_VIDEODEC2 NAMES SceVideodec2)
-    if(LUNAONE_PS4_VIDEODEC2)
-        target_compile_definitions(lunaone_ps4 PRIVATE LUNAONE_PS4_VIDEODEC2=1)
-        target_link_libraries(lunaone_ps4 PRIVATE "${LUNAONE_PS4_VIDEODEC2}")
-    else()
-        message(STATUS "PS4: libSceVideodec2 not found; hardware H.264 decoder disabled")
-    endif()
-endfunction()
-cmake_language(DEFER CALL _lunaone_ps4_media_sources)
