@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The journal is the only evidence a failed console run leaves behind, so the
+// rules that keep secrets out of it are tested, not assumed.
+
+#include "core/runtime_journal.hpp"
+
+#include <cassert>
+#include <string>
+
+int main()
+{
+    using namespace lunanx;
+
+    // Signed query parameters are dropped: only scheme, host and path remain.
+    assert(SanitizeRuntimeUrl(
+               "https://api.amazon.com/auth/create/codepair?token=secret&x=1") ==
+           "https://api.amazon.com/auth/create/codepair");
+    assert(SanitizeRuntimeUrl("https://luna.amazon.com/gameSession?job=abc") ==
+           "https://luna.amazon.com/gameSession");
+
+    // A URL without a query is unchanged, so the path stays useful.
+    assert(SanitizeRuntimeUrl("https://api.amazon.com/auth/O2/token") ==
+           "https://api.amazon.com/auth/O2/token");
+
+    // Input that is not a full URL is only stripped of control characters.
+    assert(SanitizeRuntimeUrl("device_code 1234") == "device_code 1234");
+    assert(SanitizeRuntimeUrl("line\r\nbreak") == "line  break");
+
+    // A trailing query with an empty path still loses the query.
+    assert(SanitizeRuntimeUrl("https://api.amazon.com?token=x") ==
+           "https://api.amazon.com");
+
+    // Logging before initialization must not crash or allocate a file.
+    LogRuntimeEvent("ps4", "preinit", "value=1");
+    EndRuntimeOperation(7, "http", "GET", "ok", "url=https://api.amazon.com/x");
+
+    return 0;
+}
