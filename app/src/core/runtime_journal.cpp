@@ -47,6 +47,37 @@ std::string g_mirror_name = "ps4-runtime.log";
 int g_readable_log_fd = -1;
 std::string g_readable_log_path;
 #endif
+#ifdef __ORBIS__
+// "mode=0755 uid=1 size=1234" for a path, or the reason it could not be read.
+std::string DescribeMode(const std::string& path)
+{
+    OrbisKernelStat info {};
+    if (sceKernelStat(path.c_str(), &info) != 0)
+        return "stat_failed";
+    char text[96];
+    std::snprintf(text, sizeof(text), "mode=%04o uid=%u size=%lld",
+                  static_cast<unsigned int>(info.st_mode & 07777),
+                  static_cast<unsigned int>(info.st_uid),
+                  static_cast<long long>(info.st_size));
+    return text;
+}
+
+// mkdir() and open() both pass their mode through the title's umask, and a 077
+// umask turns a requested 0755 into 0700 - which is exactly the state in which
+// alpha 7's readable log existed but could not be opened over FTP. fchmod is
+// not filtered by the umask, so the requested mode is applied explicitly and
+// then verified with a kernel stat.
+void ApplyMode(const std::string& path, unsigned int mode, bool directory)
+{
+    const int descriptor = sceKernelOpen(
+        path.c_str(), directory ? (O_RDONLY | O_DIRECTORY | O_NOFOLLOW) : O_RDONLY, 0);
+    if (descriptor < 0)
+        return;
+    (void)sceKernelFchmod(descriptor, static_cast<mode_t>(mode));
+    sceKernelClose(descriptor);
+}
+#endif
+
 constexpr const char* kUsbReadme =
     "LunaONE for PS4 - runtime log\n"
     "\n"
@@ -293,6 +324,9 @@ bool EnableReadableRuntimeLog(const std::string& directory, std::string* detail)
             *detail = "mkdir=" + std::to_string(made);
         return false;
     }
+    // The umask can strip the bits mkdir was given; say what is really there.
+    ApplyMode(directory, 0755, true);
+
     const std::string path = directory + "/ps4-runtime.log";
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0)
@@ -301,10 +335,12 @@ bool EnableReadableRuntimeLog(const std::string& directory, std::string* detail)
             *detail = "open_errno=" + std::to_string(errno);
         return false;
     }
+    (void)sceKernelFchmod(fd, 0644);
     g_readable_log_fd = fd;
     g_readable_log_path = path;
     if (detail)
-        *detail = "path=" + path;
+        *detail = "path=" + path + " dir=" + DescribeMode(directory) +
+                  " file=" + DescribeMode(path);
     return true;
 #else
     (void)directory;
@@ -321,6 +357,78 @@ std::string ReadableRuntimeLogPath()
     return g_readable_log_path;
 #else
     return {};
+#endif
+}
+
+bool VerifyReadableRuntimeLog(std::string* detail)
+{
+#ifdef __ORBIS__
+    std::lock_guard<std::mutex> lock(g_runtime_log_mutex);
+    if (g_readable_log_path.empty())
+    {
+        if (detail)
+            *detail = "not_enabled";
+        return false;
+    }
+    const std::string path = g_readable_log_path;
+    const std::string directory = path.substr(0, path.rfind('/'));
+
+    OrbisKernelStat file_info {};
+    if (sceKernelStat(path.c_str(), &file_info) != 0)
+    {
+        if (detail)
+            *detail = "file_missing path=" + path;
+        return false;
+    }
+    OrbisKernelStat directory_info {};
+    const bool have_directory = sceKernelStat(directory.c_str(), &directory_info) == 0;
+    const bool others_can_enter =
+        have_directory && (directory_info.st_mode & 0001) != 0;
+    const bool others_can_read = (file_info.st_mode & 0004) != 0;
+    const bool mode_ok = (file_info.st_mode & 0777) == 0644;
+
+    // Read it back through a fresh descriptor, the way FTP would, instead of
+    // trusting the writer's own handle.
+    std::string contents;
+    std::string open_error;
+    const int descriptor = sceKernelOpen(path.c_str(), O_RDONLY | O_NOFOLLOW, 0);
+    if (descriptor < 0)
+    {
+        open_error = "open_failed";
+    }
+    else
+    {
+        char buffer[2048];
+        const int count = sceKernelRead(descriptor, buffer, sizeof(buffer));
+        sceKernelClose(descriptor);
+        if (count > 0)
+            contents.assign(buffer, static_cast<std::size_t>(count));
+    }
+    const bool has_journal_line = contents.find("category=") != std::string::npos;
+    const bool no_url = contents.find("://") == std::string::npos;
+    const bool no_token = contents.find("secureSessionToken") == std::string::npos &&
+                          contents.find("refresh_token") == std::string::npos;
+
+    if (detail)
+    {
+        char text[256];
+        std::snprintf(text, sizeof(text),
+                      "path=%s file_mode=%04o dir_mode=%04o uid=%u bytes=%lld lines=%d url=%d secret=%d %s",
+                      path.c_str(),
+                      static_cast<unsigned int>(file_info.st_mode & 07777),
+                      have_directory ? static_cast<unsigned int>(directory_info.st_mode & 07777) : 0u,
+                      static_cast<unsigned int>(file_info.st_uid),
+                      static_cast<long long>(file_info.st_size),
+                      has_journal_line ? 1 : 0, no_url ? 0 : 1, no_token ? 0 : 1,
+                      open_error.c_str());
+        *detail = text;
+    }
+    return others_can_enter && others_can_read && mode_ok && has_journal_line &&
+           no_url && no_token;
+#else
+    if (detail)
+        *detail = "unsupported";
+    return false;
 #endif
 }
 
