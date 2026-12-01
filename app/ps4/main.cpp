@@ -2,11 +2,15 @@
 #include "playback.hpp"
 
 #include "core/app_paths.hpp"
+#include "core/ascii_text.hpp"
 #include "core/i18n.hpp"
 #include "core/runtime_journal.hpp"
+#include "core/text_wrap.hpp"
 #include "luna/amazon_auth.hpp"
 #include "luna/entitlement_policy.hpp"
 #include "luna/recent_games.hpp"
+
+#include "diagnostics.hpp"
 
 #include <orbis/Net.h>
 #include <orbis/NetCtl.h>
@@ -15,10 +19,17 @@
 #include <curl/curl.h>
 #include <psa/crypto.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <initializer_list>
+#include <memory>
 #include <set>
+#include <stdexcept>
+#include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 #include "font8x8_basic.h"
 
@@ -30,7 +41,18 @@ using namespace lunanx::luna;
 using namespace lunaone::ps4;
 using lunanx::LogRuntimeEvent;
 
+// The bitmap font is drawn at 128 px from each edge: 71 columns fit.
+constexpr std::size_t kScreenColumns = 71;
+constexpr int kFirstLineY = 88;
+constexpr int kLineHeight = 38;
+constexpr std::size_t kMaximumScreenLines = 15;
+
 bool journal_ready = false;
+
+// The console mounts a USB stick here. /mnt/ext0 is the PS4 extended-storage
+// format and cannot be written by a homebrew title.
+constexpr const char* kUsbRoots[] = {"/mnt/usb0", "/mnt/usb1", "/mnt/usb2"};
+constexpr const char* kUsbLogName = "ps4-runtime.log";
 
 [[noreturn]] void ExitTitle()
 {
@@ -42,7 +64,7 @@ bool journal_ready = false;
     std::_Exit(EXIT_SUCCESS);
 }
 
-void Screen(VideoOut& display, std::initializer_list<std::string_view> lines)
+void DrawLines(VideoOut& display, const std::vector<std::string>& lines)
 {
     for (int attempt = 0; attempt != 25; ++attempt)
     {
@@ -53,11 +75,11 @@ void Screen(VideoOut& display, std::initializer_list<std::string_view> lines)
             continue;
         }
         std::fill(pixels.begin(), pixels.end(), 0xff111d29);
-        int y = 88;
-        for (auto line : lines)
+        int y = kFirstLineY;
+        for (std::size_t index = 0; index < lines.size() && index < kMaximumScreenLines; ++index)
         {
             int x = 64;
-            for (unsigned char character : line)
+            for (unsigned char character : lines[index])
             {
                 if (x + 16 > VideoOut::Width - 64) break;
                 const auto& glyph = font8x8_basic[character < 128 ? character : '?'];
@@ -67,11 +89,36 @@ void Screen(VideoOut& display, std::initializer_list<std::string_view> lines)
                             pixels[(y + row) * VideoOut::Width + x + column] = 0xfff5f8fc;
                 x += 16;
             }
-            y += 38;
+            y += kLineHeight;
         }
         display.Present();
         return;
     }
+}
+
+// Every line goes through AsciiText and WrapText: the 8x8 font has no accents
+// and used to clip long messages at one line.
+std::vector<std::string> FormatLines(std::initializer_list<std::string_view> lines)
+{
+    std::vector<std::string> formatted;
+    for (auto line : lines)
+        for (auto& part : lunanx::WrapText(lunanx::AsciiText(std::string(line)), kScreenColumns))
+            formatted.push_back(part);
+    return formatted;
+}
+
+std::vector<std::string> FormatLines(const std::vector<std::string>& lines)
+{
+    std::vector<std::string> formatted;
+    for (const auto& line : lines)
+        for (auto& part : lunanx::WrapText(lunanx::AsciiText(line), kScreenColumns))
+            formatted.push_back(part);
+    return formatted;
+}
+
+void Screen(VideoOut& display, std::initializer_list<std::string_view> lines)
+{
+    DrawLines(display, FormatLines(lines));
 }
 
 std::uint16_t Pressed(Controller& controller, std::uint16_t& previous)
@@ -83,12 +130,82 @@ std::uint16_t Pressed(Controller& controller, std::uint16_t& previous)
     return pressed;
 }
 
-void WaitForBack(Controller& controller)
+std::string SaveLogToUsb()
 {
+    std::string detail;
+    if (lunanx::SaveRuntimeJournalToMirror(&detail))
+    {
+        LogRuntimeEvent("ps4", "usb_log_saved", detail);
+        return "Saved: " + lunanx::RuntimeLogMirrorPath();
+    }
+    LogRuntimeEvent("ps4", "usb_log_save_failed", detail);
+    return "USB save failed: " + detail;
+}
+
+// A paged message screen. Error text is no longer clipped: Cross pages through
+// it, Square retries the USB copy after the stick is inserted, Circle leaves.
+void ShowMessage(
+    VideoOut& display,
+    Controller& controller,
+    const std::string& title,
+    const std::string& body_text,
+    bool exit_after)
+{
+    constexpr std::size_t kBodyLines = 8;
+    const auto body = lunanx::WrapText(lunanx::AsciiText(body_text), kScreenColumns);
+    const std::size_t pages =
+        std::max<std::size_t>(1, (body.size() + kBodyLines - 1) / kBodyLines);
+    std::size_t page = 0;
+    std::string status;
+
+    // A button already held when the error happened must not act immediately.
     GamepadState pad;
     controller.Read(pad);
-    auto previous = pad.buttons;
-    while (!(Pressed(controller, previous) & kB)) std::this_thread::sleep_for(12ms);
+    std::uint16_t previous = pad.buttons;
+
+    for (;;)
+    {
+        std::vector<std::string> lines;
+        lines.push_back(std::string("LunaONE ") + LUNAONE_PS4_BUILD);
+        for (auto& part : lunanx::WrapText(lunanx::AsciiText(title), kScreenColumns))
+            lines.push_back(part);
+        for (std::size_t index = page * kBodyLines;
+             index < body.size() && index < (page + 1) * kBodyLines; ++index)
+            lines.push_back(body[index]);
+        if (!status.empty())
+            for (auto& part : lunanx::WrapText(lunanx::AsciiText(status), kScreenColumns))
+                if (lines.size() < 13) lines.push_back(part);
+        std::string footer = std::string("Square: save log to USB    Circle: ") +
+                             (exit_after ? "exit" : "back");
+        if (pages > 1)
+            footer = "Cross: next page    " + footer;
+        lines.push_back(footer);
+        DrawLines(display, lines);
+
+        std::uint16_t pressed = 0;
+        while ((pressed = Pressed(controller, previous)) == 0)
+            std::this_thread::sleep_for(12ms);
+
+        if (pressed & kB)
+            return;
+        if ((pressed & kA) && pages > 1)
+        {
+            page = (page + 1) % pages;
+            status.clear();
+        }
+        else if (pressed & kX)
+        {
+            status = SaveLogToUsb();
+        }
+    }
+}
+
+// The settings list keeps its French labels, but the first-launch picker shows
+// the country in its own language plus the Amazon store it signs in to. The
+// 8x8 font is ASCII-only, so native_name is transliterated ("Etats-Unis").
+std::string MarketLabel(const AmazonMarket& market)
+{
+    return lunanx::AsciiText(market.native_name) + " (amazon." + market.domain + ")";
 }
 
 std::string ChooseMarket(VideoOut& display, Controller& controller)
@@ -98,7 +215,8 @@ std::string ChooseMarket(VideoOut& display, Controller& controller)
     std::uint16_t previous = 0;
     for (;;)
     {
-        Screen(display, {"LunaONE", "Choose your Amazon account country", markets[selected].label,
+        Screen(display, {"LunaONE", "Choose your Amazon account country",
+                         MarketLabel(markets[selected]),
                          "Left / Right: change country    Cross: continue"});
         for (;;)
         {
@@ -212,9 +330,9 @@ void Run(VideoOut& display, Controller& controller)
                 else
                 {
                     LogRuntimeEvent("ps4", "audio_setting_save_failed");
-                    Screen(display, {"LunaONE", "Couldn't save the audio setting", "Circle: return to games"});
-                    WaitForBack(controller);
-                    previous = kB;
+                    ShowMessage(display, controller, "Couldn't save the audio setting",
+                                "The audio setting was not written to the LunaONE folder.", false);
+                    previous = 0;
                 }
                 break;
             }
@@ -224,10 +342,8 @@ void Run(VideoOut& display, Controller& controller)
                 try { Play(client, games[selected], display, controller, {}); }
                 catch (const std::exception& error)
                 {
-                    LogRuntimeEvent("ps4", "playback_failed");
-                    Screen(display, {"Luna stream ended", error.what(), "Circle: return to games",
-                                     "Log: /data/lunaone/ps4-runtime.log"});
-                    WaitForBack(controller);
+                    LogRuntimeEvent("ps4", "playback_failed", error.what());
+                    ShowMessage(display, controller, "Luna stream ended", error.what(), false);
                 }
                 GamepadState pad;
                 controller.Read(pad);
@@ -262,7 +378,24 @@ int main()
         lunanx::PrepareAppStorage();
         lunanx::InitializeRuntimeJournal(LUNAONE_PS4_BUILD);
         journal_ready = true;
+
+        // The stick is probed before any network call, so every later line is
+        // already on it when the console fails.
+        std::string mirror_detail;
+        bool mirrored = false;
+        try
+        {
+            mirrored = lunanx::EnableRuntimeLogMirror(
+                {kUsbRoots[0], kUsbRoots[1], kUsbRoots[2]}, kUsbLogName, &mirror_detail);
+        }
+        catch (const std::exception& error)
+        {
+            // A stick problem must never decide whether the app starts.
+            mirror_detail = error.what();
+        }
+        LogRuntimeEvent("ps4", mirrored ? "usb_log_ready" : "usb_log_unavailable", mirror_detail);
         LogRuntimeEvent("ps4", "storage_display_controller_ready");
+        LogMemoryProbes();
 
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL);
@@ -278,6 +411,8 @@ int main()
         LogRuntimeEvent("ps4", "netctl_init", "code=" + std::to_string(network_control));
         if (network_control < 0 && network_control != static_cast<int>(0x80412101))
             throw std::runtime_error("Couldn't initialize PS4 network control");
+        // The local IP is only readable once network control is initialized.
+        LogBootEnvironment();
 
         const auto tls = psa_crypto_init();
         LogRuntimeEvent("ps4", "tls_init", "code=" + std::to_string(tls));
@@ -294,10 +429,8 @@ int main()
     catch (const std::exception& error)
     {
         if (journal_ready)
-            LogRuntimeEvent("ps4", "application_error");
-        Screen(display, {"LunaONE", error.what(), "Circle: exit",
-                         "Log: /data/lunaone/ps4-runtime.log"});
-        WaitForBack(controller);
+            LogRuntimeEvent("ps4", "application_error", error.what());
+        ShowMessage(display, controller, "LunaONE stopped", error.what(), true);
         ExitTitle();
     }
     ExitTitle();
