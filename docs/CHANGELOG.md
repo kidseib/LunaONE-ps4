@@ -31,7 +31,14 @@ next to it in the release identifies it. The alpha 7 hardware results (firmware
   `0700`/`0600` - a directory no other process can enter, which is why FTP could
   not see the file. The intended modes are applied with `sceKernelFchmod`, and
   the file is verified by reopening it, checking mode and owner, and reading
-  journal lines back (the self-check line `public log file`).
+  journal lines back (the self-check line `public log file`). The 512 KiB
+  rotation recreates the file, so the new descriptor is `fchmod`-ed too.
+- **A redirect cannot downgrade or carry credentials.** The native transport
+  refuses an `https` to `http` redirect and drops `Authorization`/`Cookie` when
+  the host changes.
+- **A closed connection no longer ends the process.** Sockets are opened with
+  `SO_NOSIGPIPE` and written with `MSG_NOSIGNAL` where the platform defines it,
+  the PS4 crash mode GMCA's release notes record.
 
 ### Added
 

@@ -112,6 +112,12 @@ request answers, the response is returned as if curl had produced it, so
 sign-in, registration and catalog code are unchanged. Every request writes one
 `https_curl_failed_native_used` line naming both results.
 
+Redirects are handled more strictly than a browser would: a redirect that would
+take an `https` request to `http` is refused (`redirect:downgrade`), and
+`Authorization` and `Cookie` are dropped when the redirect changes host, so a
+request aimed at `api.amazon.com` cannot carry credentials to whatever host the
+response names.
+
 ### Verified locally, before this release
 
 The transport source was compiled against Mbed TLS 3.6.7 (the exact version the
@@ -131,6 +137,30 @@ device code, and a certificate for the wrong host was refused, so verification
 is not weakened to make the connection work. What this proves is the
 implementation and the protocol; it does **not** prove the PS4's socket path, so
 alpha 8 asks the console to confirm it (next section).
+
+## Compared with proven PS4 homebrew
+
+GMCA (Gamepad Media Center Aggregator, `thcolin/gamepad-media-center-aggregator`,
+Apache-2.0) is a native client that runs on the PS4 among other consoles, and its
+release notes are a record of what actually breaks on Orbis:
+
+- "A closed connection no longer kills the app (SIGPIPE)" — a write to a socket
+  the peer had already closed terminated the process. The native transport sets
+  `SO_NOSIGPIPE` on every socket (FreeBSD, and therefore Orbis, has that option)
+  and passes `MSG_NOSIGNAL` to `send` where the platform defines it, so a peer
+  that hangs up becomes a `send:` error instead of an exit.
+- "Network timeouts fire again: they counted CPU time" — a server that did not
+  answer kept their app waiting. This transport never relies on
+  `SO_RCVTIMEO`/`SO_SNDTIMEO`: every wait is `select()` with a `timeval` derived
+  from `std::chrono::steady_clock` and the request's own deadline.
+- Its packaging path (a PKG installed with GoldHEN) matches what
+  `app/ps4/package.sh` already produces, so nothing about the install step
+  needed to change.
+
+What is not borrowed is GMCA's HTTP stack: the failure this release fixes is
+inside libcurl's multi-handle initialisation, so the transport has to be this
+project's own BSD-socket + Mbed TLS code. Only the two platform behaviours above
+are taken from it, and both are visible in the transport source.
 
 ## New self-check lines (alpha 8)
 
@@ -175,7 +205,9 @@ Alpha 8:
   allow another process to enter, the file must be `0644`, it must contain
   journal lines, and it must contain no `://` URL and no token field;
 - prints that verdict in the self-check as `public log file`, including the
-  mode, owner and byte count that were actually observed.
+  mode, owner and byte count that were actually observed;
+- applies the same `fchmod` after a 512 KiB rotation, which recreates the file
+  and would otherwise put it back at `0600`.
 
 The private directory keeps its `0700` and its owner check. Nothing is widened
 and no credential file is made readable.
