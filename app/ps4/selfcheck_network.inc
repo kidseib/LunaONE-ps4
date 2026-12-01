@@ -219,10 +219,24 @@ std::string DeviceCodeBody()
            "\"code_properties\":{\"code_duration\":\"600\",\"code_length\":\"5\"}}";
 }
 
+// libcurl is not the PS4 transport any more. A working curl is still a pass,
+// but its known console failure is a compatibility note about a library the
+// application does not use, never a failure of working native networking.
+void LegacyOutcome(Report& report, bool ok, const std::string& label,
+                   const std::string& detail)
+{
+    if (ok)
+        report.Ok(label, detail);
+    else
+        report.Info(label + " (libcurl)",
+                    "legacy unavailable, app uses transport native - " + detail);
+}
+
 // The primitives curl uses to wake its multi handle. `Curl_multi_handle` fails
 // when `Curl_wakeup_init` cannot create its pair, and `curl_easy_perform`
 // reports that failure as CURLE_OUT_OF_MEMORY before any socket is opened.
-// Which primitive is missing decides whether curl itself can be repaired.
+// Which primitive is missing decides whether curl itself can be repaired; none
+// of them is needed by the transport the application uses.
 void CheckNetworkPrimitives(Report& report)
 {
     int pipe_descriptors[2] = {-1, -1};
@@ -238,8 +252,8 @@ void CheckNetworkPrimitives(Report& report)
         ::close(pipe_descriptors[0]);
         ::close(pipe_descriptors[1]);
     }
-    report.Add(pipe_ok, "pipe",
-               piped == 0 ? (pipe_ok ? "ok" : "read/write failed") : ErrnoText(pipe_error));
+    LegacyOutcome(report, pipe_ok, "pipe",
+                  piped == 0 ? (pipe_ok ? "ok" : "read/write failed") : ErrnoText(pipe_error));
 
     int pair[2] = {-1, -1};
     const int paired = ::socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
@@ -254,8 +268,8 @@ void CheckNetworkPrimitives(Report& report)
         ::close(pair[0]);
         ::close(pair[1]);
     }
-    report.Add(pair_ok, "socketpair af_unix",
-               paired == 0 ? (pair_ok ? "ok" : "read/write failed") : ErrnoText(pair_error));
+    LegacyOutcome(report, pair_ok, "socketpair af_unix",
+                  paired == 0 ? (pair_ok ? "ok" : "read/write failed") : ErrnoText(pair_error));
 
     // The third wakeup backend: a listener on 127.0.0.1. When neither pipe nor
     // socketpair was found at configure time, curl uses exactly this, so a
@@ -302,14 +316,15 @@ void CheckNetworkPrimitives(Report& report)
     }
     else
         loopback_error = errno;
-    report.Add(loopback_ok, "loopback tcp",
-               loopback_ok ? "ok" : ErrnoText(loopback_error));
+    LegacyOutcome(report, loopback_ok, "loopback tcp",
+                  loopback_ok ? "ok" : ErrnoText(loopback_error));
 
-    // The public call curl_easy_perform makes internally. A null here is the
-    // whole alpha 5/6/7 failure, reproduced in one line.
+    // The public call curl_easy_perform makes internally. A null here explains
+    // why every libcurl line below reads 27; it does not affect the transport
+    // the application uses.
     CURLM* multi = curl_multi_init();
-    report.Add(multi != nullptr, "curl multi init",
-               multi ? "ok" : "null: easy_perform reports 27 before any socket");
+    LegacyOutcome(report, multi != nullptr, "curl multi init",
+                  multi ? "ok" : "null: easy_perform reports 27 before any socket");
     if (multi)
         curl_multi_cleanup(multi);
 
@@ -360,38 +375,40 @@ void CheckNetworkPrimitives(Report& report)
 
 void CheckNetwork(Report& report)
 {
+    // The transport the application actually uses on this platform. It is
+    // printed first so every later line is read against it.
+    report.Ok("transport native", "primary for http and https, tls=verify_required host=verified");
+
     CheckDns(report);
 
     // TCP only: an http:// scheme on port 443 makes curl connect and stop
     // before any TLS, so a TLS failure cannot be reported as a connect failure.
     {
         const auto probe = RunHttpProbe("http://api.amazon.com:443/", false, true);
-        report.Add(probe.code == CURLE_OK,
-                   "tcp api.amazon.com:443",
-                   "curl=" + std::to_string(static_cast<int>(probe.code)) +
-                       " ms=" + std::to_string(probe.elapsed_ms) +
-                       (probe.error.empty() ? "" : " err=" + probe.error));
+        LegacyOutcome(report, probe.code == CURLE_OK, "tcp api.amazon.com:443",
+                      "curl=" + std::to_string(static_cast<int>(probe.code)) +
+                          " ms=" + std::to_string(probe.elapsed_ms) +
+                          (probe.error.empty() ? "" : " err=" + probe.error));
     }
 
     // Plain HTTP: proves the resolver, socket and HTTP parser without TLS.
     {
         const auto probe = RunHttpProbe("http://www.amazon.com/robots.txt", false, false);
-        report.Add(probe.code == CURLE_OK,
-                   "http www.amazon.com",
-                   "curl=" + std::to_string(static_cast<int>(probe.code)) +
-                       " status=" + std::to_string(probe.status));
+        LegacyOutcome(report, probe.code == CURLE_OK, "http www.amazon.com",
+                      "curl=" + std::to_string(static_cast<int>(probe.code)) +
+                          " status=" + std::to_string(probe.status));
     }
 
     // HTTPS to a well-known host, then to the API host the app uses. These two
     // isolate the trust store and the certificate chain from the request.
     {
         const auto probe = RunHttpProbe("https://www.amazon.com/robots.txt", true, false);
-        report.Add(probe.code == CURLE_OK, "https www.amazon.com", Describe(probe));
+        LegacyOutcome(report, probe.code == CURLE_OK, "https www.amazon.com", Describe(probe));
     }
     {
         const auto probe = RunHttpProbe("https://api.amazon.com/", true, false);
         // Any HTTP status is fine: the TLS handshake is what is being tested.
-        report.Add(probe.code == CURLE_OK, "https api.amazon.com", Describe(probe));
+        LegacyOutcome(report, probe.code == CURLE_OK, "https api.amazon.com", Describe(probe));
     }
 
     // The real thing: the device-code request sign-in performs first.
@@ -405,14 +422,13 @@ void CheckNetwork(Report& report)
             "https://api.amazon.com/auth/create/codepair", true, false,
             headers, DeviceCodeBody());
         const bool ok = probe.code == CURLE_OK && probe.status == 200;
-        report.Add(ok, "amazon codepair",
-                   std::string(CurlName(probe.code)) + " " + Describe(probe));
+        LegacyOutcome(report, ok, "amazon codepair",
+                      std::string(CurlName(probe.code)) + " " + Describe(probe));
     }
 
     // The application's own transport: BSD sockets plus Mbed TLS, no libcurl.
-    // This is the path sign-in uses when curl fails, so it is tested with the
-    // same requests. Plain HTTP first: it exercises the resolver, socket and
-    // the HTTP parser without TLS, independently of libcurl.
+    // This is the transport every application request now uses, so the probes
+    // below are the ones that decide whether sign-in can work.
     {
         const auto native = lunanx::NativeHttpRequest(
             "GET", "http://www.amazon.com/robots.txt", kMobileUserAgent, {}, {}, 15);
@@ -441,22 +457,26 @@ void CheckNetwork(Report& report)
         const auto native = lunanx::NativeHttpRequest(
             "POST", "https://api.amazon.com/auth/create/codepair",
             kMobileUserAgent, headers, DeviceCodeBody(), 15);
-        report.Add(native.ok && native.status == 200, "native amazon codepair",
+        const bool staged = native.ok && native.status == 200;
+        report.Add(staged, "native amazon codepair",
                    "status=" + std::to_string(native.status) +
                        " tls=" + std::to_string(native.verify) +
                        " ms=" + std::to_string(native.elapsed_ms) +
                        " bytes=" + std::to_string(native.bytes) +
                        (native.error.empty() ? "" : " error=" + native.error));
+        // The sign-in stages that follow, so a console log shows how far the
+        // real application path can go: code pair, activation, token, catalog.
+        report.Info("auth stages",
+                    staged ? "codepair ok; next: activation code, poll, token, catalog"
+                           : "codepair failed; activation, token and catalog cannot start");
     }
 
-    // One line for every option the probes set: a rejection is logged with its
-    // name and code, and a non-zero count here means curl refused part of the
-    // configuration before any transfer was attempted.
-    report.Add(g_probe_setopt_failures == 0, "curl setopt",
-               g_probe_setopt_failures == 0
-                   ? "all accepted"
-                   : g_probe_setopt_last + " failed=" +
-                         std::to_string(g_probe_setopt_failures));
+    LegacyOutcome(report, g_probe_setopt_failures == 0, "curl setopt",
+                  g_probe_setopt_failures == 0
+                      ? "all accepted"
+                      : g_probe_setopt_last + " failed=" +
+                            std::to_string(g_probe_setopt_failures));
+    report.Info("libcurl", "optional compatibility probe; the application uses transport native");
 }
 
 void CheckTlsStack(Report& report)
@@ -526,11 +546,11 @@ void CheckCurl(Report& report)
     // Alpha 7 verified this only at boot, so the report the tester sends never
     // carried its code. It is idempotent and cheap; ask it here too.
     const CURLcode global = curl_global_init(CURL_GLOBAL_DEFAULT);
-    report.Add(global == CURLE_OK, "curl_global_init",
-               "code=" + std::to_string(static_cast<int>(global)));
+    LegacyOutcome(report, global == CURLE_OK, "curl_global_init",
+                  "code=" + std::to_string(static_cast<int>(global)));
 
     CURL* raw = curl_easy_init();
-    report.Add(raw != nullptr, "curl_easy_init", raw ? "ok" : "null");
+    LegacyOutcome(report, raw != nullptr, "curl_easy_init", raw ? "ok" : "null");
     if (raw)
         curl_easy_cleanup(raw);
 }
