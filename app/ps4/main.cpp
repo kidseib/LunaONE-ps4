@@ -151,8 +151,14 @@ void ShowMessage(
     const std::string& body_text,
     bool exit_after)
 {
-    constexpr std::size_t kBodyLines = 8;
+    const auto title_lines = lunanx::WrapText(lunanx::AsciiText(title), kScreenColumns);
     const auto body = lunanx::WrapText(lunanx::AsciiText(body_text), kScreenColumns);
+    // Build label + wrapped title + at most two status lines + footer share the
+    // screen with the body. Bound the body so the footer, the only instruction
+    // on the screen, is never the line that DrawLines clips.
+    const std::size_t reserved = 1 + title_lines.size() + 2 + 1;
+    const std::size_t kBodyLines = kMaximumScreenLines > reserved
+        ? kMaximumScreenLines - reserved : 1;
     const std::size_t pages =
         std::max<std::size_t>(1, (body.size() + kBodyLines - 1) / kBodyLines);
     std::size_t page = 0;
@@ -167,14 +173,14 @@ void ShowMessage(
     {
         std::vector<std::string> lines;
         lines.push_back(std::string("LunaONE ") + LUNAONE_PS4_BUILD);
-        for (auto& part : lunanx::WrapText(lunanx::AsciiText(title), kScreenColumns))
+        for (const auto& part : title_lines)
             lines.push_back(part);
         for (std::size_t index = page * kBodyLines;
              index < body.size() && index < (page + 1) * kBodyLines; ++index)
             lines.push_back(body[index]);
         if (!status.empty())
             for (auto& part : lunanx::WrapText(lunanx::AsciiText(status), kScreenColumns))
-                if (lines.size() < 13) lines.push_back(part);
+                if (lines.size() < kMaximumScreenLines - 1) lines.push_back(part);
         std::string footer = std::string("Square: save log to USB    Circle: ") +
                              (exit_after ? "exit" : "back");
         if (pages > 1)
