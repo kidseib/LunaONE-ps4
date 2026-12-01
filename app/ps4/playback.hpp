@@ -66,21 +66,25 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
 
     std::uint64_t displayed = 0;
     bool user_exit = false;
+    // Held outside the attempt so a failed session is stopped on the way out:
+    // leaving it to the destructor ends the local peer without telling Luna,
+    // and the next attempt then collides with the session it abandoned.
+    std::unique_ptr<lunanx::LunaStreamSession> session;
     for (int attempt = 1;; ++attempt)
     {
         try
         {
-            lunanx::LunaStreamSession session(client, game, {
+            session = std::make_unique<lunanx::LunaStreamSession>(client, game, lunanx::LunaStreamSession::Callbacks{
                 .video = [&](auto bytes, auto) { return decoder->Submit(bytes); },
                 .audio = [&](auto packet, auto sequence) { audio.Submit(packet, sequence); },
                 .status = status
             }, settings);
 
-            session.Start();
+            session->Start();
             std::shared_ptr<lunanx::video::Frame> frame;
             std::optional<bool> was_connected;
             auto next_report = std::chrono::steady_clock::now() + 5s;
-            while (!session.Finished() && !audio.Failed())
+            while (!session->Finished() && !audio.Failed())
             {
                 lunanx::input::GamepadState pad;
                 const bool connected = controller.Read(pad);
@@ -95,7 +99,7 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
                     user_exit = true;
                     break;
                 }
-                session.SetGamepad(pad);
+                session->SetGamepad(pad);
 
                 if (auto latest = decoder->TakeFrame()) frame = std::move(latest);
                 if (frame)
@@ -106,7 +110,7 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
                         DrawVideoFrame(buffer, *frame);
                         if (!display.Present())
                         {
-                            session.Stop(true);
+                            session->Stop(true);
                             throw std::runtime_error("PS4 video output rejected the frame");
                         }
                         if (++displayed == 1)
@@ -119,7 +123,7 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
                 const auto now = std::chrono::steady_clock::now();
                 if (now >= next_report)
                 {
-                    const auto stats = session.Stats();
+                    const auto stats = session->Stats();
                     lunanx::LogRuntimeEvent("ps4", "playback_progress", "frames=" + std::to_string(displayed) +
                         " video_rtp=" + std::to_string(stats.video_rtp_packets) +
                         " audio_rtp=" + std::to_string(stats.audio_packets) +
@@ -128,17 +132,28 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
                 }
                 std::this_thread::sleep_for(2ms);
             }
-            session.Stop(true);
+            session->Stop(true);
+            // Read before the session goes away: the error is what decides whether
+            // this attempt is retried.
+            const auto error = session->Error();
+            session.reset();
             lunanx::LogRuntimeEvent("ps4", "playback_stop", "frames=" + std::to_string(displayed) +
                 " audio_failed=" + std::to_string(audio.Failed()));
             if (audio.Failed())
                 throw std::runtime_error("PS4 audio output stopped");
-            if (const auto error = session.Error(); !error.empty())
+            if (!error.empty())
                 throw std::runtime_error(error);
             break;
         }
         catch (const std::exception& failure)
         {
+            // End the session that died before the next one starts, or Luna sees
+            // two and refuses the retry with a concurrent-session error.
+            if (session)
+            {
+                session->Stop(true);
+                session.reset();
+            }
             // A dropped cloud session is retried with an increasing delay, up to
             // kMaximumStreamReconnects: dying or hot-looping both strand the user.
             if (user_exit || audio.Failed() || attempt >= lunanx::stream::kMaximumStreamReconnects)
