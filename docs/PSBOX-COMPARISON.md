@@ -27,10 +27,10 @@ dependency is added to LunaONE's tree, so PSBox's own third-party notices
 | Area | PSBox (file) | LunaONE equivalent | Decision | Priority |
 | --- | --- | --- | --- | --- |
 | Toolchain, ABI patches | `cmake/ps4.toolchain.cmake` rewrites `pthread_*attr_t` in OpenOrbis `alltypes.h` from `unsigned __attr` to `void *__attr` | `cmake/PS4-openorbis.cmake`; `app/ps4/ps4_abi.h` already corrects 32-bit `mode_t`/`struct stat` | **Implemented** (alpha 9): same idempotent rewrite at configure time | done |
-| Threads and stacks | `src/platform/ps4/platform_ps4.cpp` wraps `pthread_create`, defaulting new threads to a **1 MB** stack | `app/ps4/dns.c` `__wrap_pthread_create`, linked with `--wrap=pthread_create` | **Implemented**: every thread created without its own attributes - including libpeer's and FFmpeg's - gets 1 MB; explicit attributes are respected. CI confirms the link and package | done |
-| Hardware video decoder | `src/media/hw_decoder_ps4.cpp`: `sceVideodec2` compute queue, decoder memory, depth-2 pipeline, four profile/level presets, reset-and-wait-for-IDR | **New** `app/src/stream/Ps4VideoDecoder.cpp` behind `lunanx::video::VideoDecoder` (`Submit`/`TakeFrame`/`Backend`) selected by `CreateVideoDecoder(fps)` in `app/src/stream/VideoDecoder.cpp`; NV12 to RGBA through the existing sws path | **Implemented**: playback asks the factory, logs `decoder_selected backend=...`, and keeps `SoftwareDecoder` when sceVideodec2 cannot open. Sources are added to the PS4 target by the toolchain; libSceVideodec2 is linked only when the SDK ships it | done |
-| Stream recovery | `src/stream/stream_session.cpp` reconnect/backoff | `app/src/stream/ReconnectPolicy.hpp` (1/2/4/8/15 s, 5 attempts) applied in `app/ps4/playback.hpp` around a whole `LunaStreamSession`, so a re-created peer connection replaces the dead one | **Implemented**: user exit chord and audio failure still stop immediately; desktop drivers are unchanged | done |
-| Native HTTP/Mbed TLS | `src/net/http.cpp` (37 KB): sockets + Mbed TLS, `setNoSigpipe`, bounded bodies, TLS session reuse, keep-alive | `app/src/core/native_https.cpp` (31 KB): sockets + Mbed TLS 3.6.7, verify-required, `x-amzn-errortype`, `body:short`, chunked, redirect rules | **Keep ours as primary** (hardware-verified, carries Amazon semantics). Still worth adopting: HTTP keep-alive for catalog bursts and TLS session reuse | next |
+| Threads and stacks | `src/platform/ps4/platform_ps4.cpp` wraps `pthread_create`, defaulting new threads to a **1 MB** stack | `app/ps4/dns.c` `__wrap_pthread_create`, linked with `--wrap=pthread_create`; CI builds and packages that link | **Implemented**: every thread created without its own attributes - including libpeer's and FFmpeg's - gets 1 MB | done |
+| Hardware video decoder | `src/media/hw_decoder_ps4.cpp`: `sceVideodec2` compute queue, decoder memory, depth-2 pipeline, four profile/level presets, reset-and-wait-for-IDR | **New** `app/src/stream/Ps4VideoDecoder.cpp` behind `lunanx::video::VideoDecoder` (`Submit`/`TakeFrame`/`Backend`), selected by `CreateVideoDecoder(fps)` in `app/src/stream/VideoDecoder.cpp`; NV12 to RGBA through the existing sws path | **Implemented, build-verified only**: compiled and linked into the PS4 executable (the sources compile through `playback.hpp`, since `main.cpp` is the only inclusion; `-DLUNAONE_PS4_VIDEODEC2` and `-lSceVideodec2` are unconditional in the toolchain). Not yet run on a console | build done, runtime open |
+| Stream recovery | `src/stream/stream_session.cpp` reconnect/backoff | `app/src/stream/ReconnectPolicy.hpp` (1/2/4/8 s, five attempts) applied in `app/ps4/playback.hpp` around a whole `LunaStreamSession`, which is now stopped with `Stop(true)` before a retry so the abandoned remote session cannot collide with the new one | **Implemented in the PS4 driver only**: `LunaStreamSession` itself is unchanged, so the Windows/macOS/Android/GTK drivers do not inherit it. Exposed by the audit and stated here rather than implied | PS4 done, shared driver open |
+| Native HTTP/Mbed TLS | `src/net/http.cpp`: sockets + Mbed TLS, `setNoSigpipe`, bounded bodies, TLS session reuse, keep-alive | `app/src/core/native_https.cpp`: sockets + Mbed TLS 3.6.7, verify-required, `x-amzn-errortype`, `body:short`, chunked, redirect rules | **Keep ours as primary** (hardware-verified, carries Amazon semantics). Still worth adopting: HTTP keep-alive for catalog bursts and TLS session reuse | next |
 | Pipe/socketpair limits | `ps4/patches/libjuice.patch`: `pipe()` unusable, so libjuice binds an optional UDP loopback interrupt socket with `bind_address = NULL` and caps its poll at 50 ms | `native_https.cpp` never needs a pipe; curl 27 was traced to `Curl_wakeup_init` | **Reference only**: confirms the diagnosis. Any future poll loop must cap its timeout and tolerate a missing interrupt socket | reference |
 | libdatachannel / libjuice | `ps4/patches/libdatachannel.patch`, `libjuice.patch` | LunaONE uses libpeer + Mbed TLS for DTLS/SRTP | **Not applicable**: patching a library we do not link would be a rewrite | n/a |
 | WebRTC transport | `src/stream/stream_session.cpp`, `h264_receiver.cpp`, `rtcp_reporter.cpp`, `wifi_filler.cpp` | `app/src/webrtc/luna_stream_session.cpp`, `third_party/libpeer` | **Keep ours** (Amazon signaling is ours); borrow RTCP pacing ideas only after a playable stream | next |
@@ -42,11 +42,14 @@ dependency is added to LunaONE's tree, so PSBox's own third-party notices
 
 ## Open items, in order
 
-1. Verify the hardware decoder on a console: the log lines are
+1. Verify the hardware decoder on a console. The log lines are
    `decoder_selected backend=sceVideodec2`, `decoder_hardware profile=... level=...`,
-   or `decoder_fallback reason=...` when it cannot open.
-2. HTTP keep-alive and TLS session reuse on the native transport (catalog bursts).
-3. Stream recovery backoff inside `LunaStreamSession` itself, so desktop drivers
-   inherit it too (this pass retries at the playback layer).
-4. Hardware decode of 10-bit content if a title ever negotiates it: the current
-   path converts NV12 only; P010 would need a second sws format.
+   or `decoder_fallback reason=...` when it cannot open. If a title negotiates a
+   format other than NV12, `Convert()` has no path for it yet.
+2. Fall back to the software decoder after a successful open if every unit keeps
+   erroring: today the hardware path resets and waits for an IDR instead of
+   switching, so a decoder that opens but cannot decode leaves a frozen picture.
+3. Frame-ring depth: the ring has four buffers while `maxDpbFrameCount` is four;
+   PSBox keeps six and tracks in-flight buffers. Worth doing with (2).
+4. Move stream reconnect into `LunaStreamSession` so every driver inherits it.
+5. HTTP keep-alive and TLS session reuse on the native transport.
