@@ -109,7 +109,9 @@ jobs:
           tag_name: ps4-${{ steps.version.outputs.label }}
           name: LunaONE PS4 ${{ steps.version.outputs.label }}
           draft: false
-          prerelease: false
+          # Every PS4 build so far is an alpha whose console behaviour is
+          # unverified, so the release is marked as a prerelease.
+          prerelease: true
           make_latest: false
           body: |
             Automated build of `${{ github.sha }}`.
@@ -118,6 +120,9 @@ jobs:
             cross-compiled with the pinned OpenOrbis toolchain, validated with
             PkgTool and checksummed; console behaviour is unverified until a
             log from a physical PS4 says so.
+
+            `docs/CONSOLE-CHECKLIST.md` in the source lists the one session
+            that verifies this build, with the log line that proves each step.
           files: |
             build/ci/dist/*.pkg
             build/ci/dist/*.sha256

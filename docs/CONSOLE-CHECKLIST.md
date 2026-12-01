@@ -20,15 +20,15 @@ log identifies every failure without a second run.
 2. Start **LunaONE** from the home screen.
 
 Expected: the app opens on a 720p frame. If it exits immediately, the log is
-still written first -- see "After the session".
+still written first — see "After the session".
 
 ## A. Storage, journal and USB mirror
 
 | # | Do | Expected | Log evidence |
 | - | -- | -------- | ------------ |
-| A1 | Start the app with the stick inserted | No error, main screen appears | `usb_log_ready root=/mnt/usbN path=/mnt/usbN/LunaONE/ps4-runtime.log` |
-| A2 | Open the stick on a PC | `LunaONE/` with `README.txt`, `ps4-runtime.log` | -- |
-| A3 | Read `README.txt` | It says the log has no tokens, bodies or cookies | -- |
+| A1 | Start the app with the stick inserted | No error, main screen appears | `usb_log_ready` with `detail=root=/mnt/usbN path=/mnt/usbN/LunaONE/ps4-runtime.log` |
+| A2 | Open the stick on a PC | `LunaONE/` with `README.txt`, `ps4-runtime.log` | — |
+| A3 | Read `README.txt` | It says the log has no tokens, bodies or cookies | — |
 
 If A1 says `usb_log_unavailable`, the reason is in `detail=` (read-only,
 missing, full). The private log is still at `/data/lunaone/ps4-runtime.log` and
@@ -58,10 +58,14 @@ category=ps4 event=netctl_init code=...
 
 | # | Do | Expected | Log evidence |
 | - | -- | -------- | ------------ |
-| C1 | Choose a country | Label shows the native name in ASCII plus `(amazon.xx)` | `device_signin_selected` |
+| C1 | Choose a country | Label shows the native name in ASCII plus `(amazon.xx)` | `market_selected market=<store code>`, e.g. `market=com` or `market=co.uk` |
 | C2 | Wait for the code screen | Address and code are readable, nothing clipped | `device_code_received` |
 | C3 | Open the address, enter the code, approve | App continues by itself | `device_signin_saved` |
-| C4 | Cancel a sign-in with Circle on the code screen | Returns to the picker without crashing | `device_signin_selected` again |
+| C4 | Press Circle on the code screen | The app stops with a message instead of hanging | `application_error` carrying `Connexion annulée.` |
+
+Circle on the code screen is not a soft cancel in alpha 6: it ends the app
+rather than returning to the picker. Relaunch to sign in again, and treat the
+message as expected rather than as a crash.
 
 If C2 never appears: look for `https_request_failed curl=... verify=...` and
 `event=end ... url=https://api.amazon.com/... result=error`. The alpha 6 client
@@ -73,8 +77,8 @@ and the sanitized URL for exactly this case.
 | # | Do | Expected | Log evidence |
 | - | -- | -------- | ------------ |
 | D1 | Wait after sign-in | "Signing in and loading your games..." is replaced by a game | `account_signin_ok`, `catalog_received games=N` |
-| D2 | Left/Right | Title changes, counter `n / N` moves | -- |
-| D3 | Triangle | Audio line toggles and survives a restart | `preferences.json` written |
+| D2 | Left/Right | Title changes, counter `n / N` moves | — |
+| D3 | Triangle | Audio line toggles and survives a restart | `playback_preferences.txt` under `/data/lunaone` |
 
 `catalog_received games=0` means the plan filter removed everything: check the
 title list, not the network.
@@ -84,10 +88,10 @@ title list, not the network.
 | # | Do | Expected | Log evidence |
 | - | -- | -------- | ------------ |
 | E1 | Cross on a game | "Launching" screen, then video | session lines, `playback` stage names |
-| E2 | Watch and listen | Video and audio are in sync within a frame | -- |
-| E3 | Play with the DualShock 4 | Input reaches the game | -- |
-| E4 | L3 + R3 + R1 | Returns to the picker, no crash | -- |
-| E5 | Start the same game again | Second session works | -- |
+| E2 | Watch and listen | Video and audio are in sync within a frame | — |
+| E3 | Play with the DualShock 4 | Input reaches the game | — |
+| E4 | L3 + R3 + R1 | Returns to the picker, no crash | — |
+| E5 | Start the same game again | Second session works | — |
 
 Record, in the report: video present y/n, audio present y/n, input present y/n,
 time to first frame, and whether the picture freezes when the log is being
