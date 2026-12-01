@@ -151,3 +151,10 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
     }
 }
 }
+
+// The PS4 target compiles the media sources through this header instead of
+// listing them in CMakeLists.txt: only main.cpp includes playback.hpp, so the
+// definitions below are emitted once. PSBox's decoder is GPL-3.0-or-later and
+// its notice travels with Ps4VideoDecoder.cpp.
+#include "stream/VideoDecoder.cpp"
+#include "stream/Ps4VideoDecoder.cpp"
