@@ -421,6 +421,32 @@ bool ProbeWrite(Report& report, const std::string& directory, const std::string&
     return matches;
 }
 
+// Directory creation has to be tested where this install actually writes. The
+// USB loop below cannot cover it when /mnt is not in the namespace, which is
+// the case every alpha 6 report so far.
+void CheckDirectoryCreation(Report& report)
+{
+    const std::string directory =
+        std::string(kPublicLogDirectory) + "/.lunaone-selfcheck-dir";
+    const int made = sceKernelMkdir(directory.c_str(), 0755);
+    // EEXIST means a previous run was interrupted; the path is this check's own,
+    // and a directory this run did not create is left alone.
+    const bool created = made == 0;
+    OrbisKernelStat info{};
+    const int info_code = sceKernelStat(directory.c_str(), &info);
+    const int removed = created ? sceKernelRmdir(directory.c_str()) : 0;
+    if (info_code != 0)
+    {
+        report.Fail("mkdir+rmdir public", "mkdir=" + KernelText(made) +
+                                            " stat=" + KernelText(info_code));
+        return;
+    }
+    report.Add(S_ISDIR(info.st_mode) && (!created || removed == 0),
+               "mkdir+rmdir public",
+               "mode=" + std::to_string(info.st_mode & 0777) +
+                   " rmdir=" + (created ? KernelText(removed) : "kept(previous run)"));
+}
+
 void CheckStorage(Report& report)
 {
     CheckPath(report, "/", true, false);
@@ -430,6 +456,8 @@ void CheckStorage(Report& report)
     CheckPath(report, "/data/lunaone", true);
     CheckPath(report, kPublicLogDirectory, true);
     CheckPath(report, "/dev/urandom", false, false);
+
+    CheckDirectoryCreation(report);
 
     OrbisKernelStat unused{};
     int code = 0;
