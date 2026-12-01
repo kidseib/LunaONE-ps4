@@ -97,6 +97,42 @@ void DrawLines(VideoOut& display, const std::vector<std::string>& lines)
     }
 }
 
+// Drawn without a single allocation: this screen exists for the case where the
+// heap cannot give one megabyte, so it must not build strings or vectors to
+// appear. Every line is a literal, already within the 71-column limit.
+void DrawStatic(VideoOut& display, const char* const* lines, int count)
+{
+    for (int attempt = 0; attempt != 25; ++attempt)
+    {
+        auto pixels = display.BackBuffer();
+        if (pixels.empty())
+        {
+            std::this_thread::sleep_for(2ms);
+            continue;
+        }
+        std::fill(pixels.begin(), pixels.end(), 0xff111d29);
+        int y = kFirstLineY;
+        for (int index = 0; index < count; ++index)
+        {
+            int x = 64;
+            for (const char* text = lines[index]; *text; ++text)
+            {
+                if (x + 16 > VideoOut::Width - 64) break;
+                const auto character = static_cast<unsigned char>(*text);
+                const auto& glyph = font8x8_basic[character < 128 ? character : '?'];
+                for (int row = 0; row < 16; ++row)
+                    for (int column = 0; column < 16; ++column)
+                        if (static_cast<unsigned char>(glyph[row / 2]) & (1u << (column / 2)))
+                            pixels[(y + row) * VideoOut::Width + x + column] = 0xfff5f8fc;
+                x += 16;
+            }
+            y += kLineHeight;
+        }
+        display.Present();
+        return;
+    }
+}
+
 // Every line goes through AsciiText and WrapText: the 8x8 font has no accents
 // and used to clip long messages at one line.
 std::vector<std::string> FormatLines(std::initializer_list<std::string_view> lines)
@@ -247,8 +283,11 @@ void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
     live.reserve(kBodyLines);
     const auto progress = [&](const std::string& line)
     {
-        if (live.size() == kBodyLines) live.erase(live.begin());
-        live.push_back(line);
+        for (const auto& part : lunanx::WrapText(line, kScreenColumns))
+        {
+            if (live.size() == kBodyLines - 1) live.erase(live.begin());
+            live.push_back(part);
+        }
         std::vector<std::string> lines;
         lines.push_back(std::string("LunaONE ") + LUNAONE_PS4_BUILD + " self-check");
         for (const auto& part : live) lines.push_back(part);
@@ -263,8 +302,19 @@ void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
         live.clear();
         const SelfCheckResult result = RunSelfCheck(progress);
 
+        // The report keeps full lines (the end of a network line carries err=,
+        // ip= and errno=); wrapping belongs to the viewer.
+        std::vector<std::string> displayed;
+        std::vector<std::string> failures;
+        for (const auto& line : result.lines)
+        {
+            const auto parts = lunanx::WrapText(line, kScreenColumns);
+            displayed.insert(displayed.end(), parts.begin(), parts.end());
+            if (line.rfind("FAIL", 0) == 0)
+                failures.insert(failures.end(), parts.begin(), parts.end());
+        }
         const std::size_t body_pages = std::max<std::size_t>(
-            1, (result.lines.size() + kBodyLines - 1) / kBodyLines);
+            1, (displayed.size() + kBodyLines - 1) / kBodyLines);
         const std::size_t pages = body_pages + 1;
         std::size_t page = 0;
 
@@ -279,22 +329,24 @@ void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
                             "  info " + std::to_string(result.notes));
             if (page == 0)
             {
-                std::size_t shown = 0;
-                for (const auto& line : result.lines)
-                    if (line.rfind("FAIL", 0) == 0 && shown < kBodyLines - 1)
-                    {
-                        lines.push_back(line);
-                        ++shown;
-                    }
-                if (shown == 0)
+                const std::size_t limit = kBodyLines - 1;
+                const std::size_t shown = std::min(failures.size(), limit);
+                if (failures.empty())
                     lines.push_back("No failures recorded.");
+                else
+                    for (std::size_t index = 0; index < shown; ++index)
+                        lines.push_back(failures[index]);
+                // Never let page 1 look complete when it is not.
+                if (failures.size() > shown)
+                    lines.push_back("(" + std::to_string(failures.size() - shown) +
+                                    " more failure lines: Cross)");
             }
             else
             {
                 const std::size_t first = (page - 1) * kBodyLines;
                 for (std::size_t index = first;
-                     index < result.lines.size() && index < first + kBodyLines; ++index)
-                    lines.push_back(result.lines[index]);
+                     index < displayed.size() && index < first + kBodyLines; ++index)
+                    lines.push_back(displayed[index]);
             }
             lines.push_back(
                 "Cross: next  Square: prev  Triangle: rerun  Circle: " +
@@ -315,6 +367,46 @@ void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
                 page = (page + pages - 1) % pages;
             else if (pressed & kY)
                 break;
+        }
+    }
+}
+
+// Runs when a 1 MiB allocation failed at boot. The full self-check builds
+// strings and containers, so it is offered rather than forced, and a failure
+// inside it is caught: this screen has to stay readable whatever the heap does.
+[[noreturn]] void ShowHeapFailure(VideoOut& display, Controller& controller)
+{
+    static const char* const kLines[] = {
+        "LunaONE " LUNAONE_PS4_BUILD,
+        "",
+        "The heap could not give 1 MB.",
+        "Amazon sign-in would fail with curl 27.",
+        "",
+        "Cross: run the self-check anyway",
+        "Circle: exit"};
+    for (;;)
+    {
+        DrawStatic(display, kLines, static_cast<int>(sizeof(kLines) / sizeof(kLines[0])));
+
+        GamepadState pad;
+        controller.Read(pad);
+        std::uint16_t previous = pad.buttons;
+        std::uint16_t pressed = 0;
+        while ((pressed = Pressed(controller, previous)) == 0)
+            std::this_thread::sleep_for(12ms);
+        if (pressed & kB)
+            ExitTitle();
+        if (pressed & kA)
+        {
+            try
+            {
+                ShowSelfCheck(display, controller, true);
+            }
+            catch (...)
+            {
+                // The static screen remains the explanation.
+            }
+            ExitTitle();
         }
     }
 }
@@ -523,10 +615,10 @@ int main()
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL);
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
         sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM);
-        // sceSysmoduleIsLoaded returns 0 when the module is loaded and a
-        // positive value when it is not (see the OpenOrbis documentation);
-        // testing "< 0" left a missing random module undetected, so TLS ran
-        // without entropy and failed later with an unrelated error.
+        // The header documents 0 for a loaded module and a negative error code
+        // otherwise, so "< 0" caught the usual failure but discarded the code
+        // and ignored a positive result. Any non-zero answer now stops boot,
+        // and the self-check prints the code.
         if (sceSysmoduleIsLoaded(ORBIS_SYSMODULE_RANDOM) != 0)
             throw std::runtime_error("Couldn't load the PS4 random-number module");
         const int network = sceNetInit();
@@ -551,11 +643,11 @@ int main()
         const auto cleanup = std::unique_ptr<void, void (*)(void*)>(
             &display, [](void*) { curl_global_cleanup(); });
         // A heap that cannot serve one modest block cannot do anything else:
-        // go straight to the self-check instead of the sign-in error screen.
+        // say so on a screen that needs no allocation, and offer the check.
         if (!HeapLooksUsable())
         {
             LogRuntimeEvent("ps4", "heap_unusable");
-            ShowSelfCheck(display, controller, true);
+            ShowHeapFailure(display, controller);
         }
         Run(display, controller);
     }
