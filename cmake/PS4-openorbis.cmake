@@ -67,7 +67,9 @@ set(_ps4_abi "${_ps4_project_root}/app/ps4/ps4_abi.h")
 set(_ps4_flags "-fPIC -nostdlibinc -D_GNU_SOURCE -D__ORBIS__ -include \"${_ps4_abi}\"")
 set(CMAKE_C_FLAGS_INIT "${_ps4_flags} -fshort-wchar -isystem \"${OO_PS4_TOOLCHAIN}/include\"")
 set(CMAKE_CXX_FLAGS_INIT "${_ps4_flags} -nostdinc++ -isystem \"${OO_PS4_TOOLCHAIN}/include/c++/v1\" -isystem \"${OO_PS4_TOOLCHAIN}/include\"")
-set(_ps4_link "<CMAKE_LINKER> -m elf_x86_64 -pie --script \"${OO_PS4_TOOLCHAIN}/link.x\" -L\"${OO_PS4_TOOLCHAIN}/lib\" <LINK_FLAGS> <OBJECTS> -o <TARGET>")
+# --wrap=pthread_create routes every default-attribute thread through the 1 MB
+# stack wrapper in app/ps4/dns.c (PSBox's PS4 finding).
+set(_ps4_link "<CMAKE_LINKER> -m elf_x86_64 -pie --script \"${OO_PS4_TOOLCHAIN}/link.x\" -L\"${OO_PS4_TOOLCHAIN}/lib\" -Wl,--wrap=pthread_create <LINK_FLAGS> <OBJECTS> -o <TARGET>")
 set(CMAKE_C_LINK_EXECUTABLE "${_ps4_link} --start-group <LINK_LIBRARIES> -lc -lkernel -lSceNet --end-group \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
 set(CMAKE_CXX_LINK_EXECUTABLE "${_ps4_link} --start-group <LINK_LIBRARIES> -lc++ -lc++abi -lc -lkernel -lSceNet --end-group \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
 

@@ -4,6 +4,7 @@
 
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -83,4 +84,33 @@ void freeaddrinfo(struct addrinfo *info)
         free(info);
         info = next;
     }
+}
+
+// PS4 worker threads get an explicit stack. Orbis' default pthread stack is
+// small, and the WebRTC, decode and audio workers hold the largest frames;
+// PSBox (RafaelNGP/psbox-cloud-gaming, GPL-3.0-or-later) records 1 MB as the
+// size that works there. The toolchain links this file with
+// -Wl,--wrap=pthread_create, so every thread created without its own attribute
+// set -- including the ones inside libpeer and FFmpeg -- starts with this
+// stack. A caller that sets its own attribute keeps it.
+extern int __real_pthread_create(pthread_t*, const pthread_attr_t*,
+                                 void* (*)(void*), void*);
+
+int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attr,
+                          void* (*routine)(void*), void* arg)
+{
+    pthread_attr_t custom;
+    int made = 0;
+    if (!attr && pthread_attr_init(&custom) == 0)
+    {
+        if (pthread_attr_setstacksize(&custom, (size_t)(1024 * 1024)) == 0)
+        {
+            attr = &custom;
+            made = 1;
+        }
+    }
+    const int result = __real_pthread_create(thread, attr, routine, arg);
+    if (made)
+        pthread_attr_destroy(&custom);
+    return result;
 }
