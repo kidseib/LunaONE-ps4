@@ -34,7 +34,7 @@ jobs:
 
   ps4:
     needs: host-tests
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
@@ -42,7 +42,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential python3-pip ninja-build curl xz-utils bzip2 \
-            ca-certificates imagemagick libssl1.1
+            ca-certificates imagemagick libtinfo5
+          # PkgTool.Core is a .NET Core build that needs libssl.so.1.1, which
+          # Ubuntu 22.04 does not ship. The focal pool keeps the package; the
+          # checksum is pinned so a changed archive fails the job.
+          curl --fail --location --silent --show-error \
+            "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb" \
+            --output /tmp/libssl1.1.deb
+          echo "7cf39d70a639017d1dd7c8d36daa2258063608688e449fddf40ffdd46f992a78  /tmp/libssl1.1.deb" | sha256sum --check
+          sudo dpkg --force-depends -i /tmp/libssl1.1.deb
           python3 -m pip install --upgrade "cmake==3.31.6" "ninja==1.11.1.4"
       - name: Cross-compile, package, validate
         run: bash app/ps4/ci-build.sh build/ci

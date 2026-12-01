@@ -32,15 +32,18 @@ inline std::string FirmwareVersion()
     if (sceKernelGetSystemSwVersion(&version) < 0)
         return "unknown";
     // The field is zero-padded to a fixed width, so only printable characters
-    // are kept before the leading padding is dropped.
+    // are kept before the padding is trimmed.
     std::string result;
     for (char character : std::string(version.VersionString, sizeof(version.VersionString)))
         if (character >= 0x20 && character < 0x7f)
             result.push_back(character);
-    const auto first = result.find_first_not_of(" 0");
-    if (first == std::string::npos)
+    // The field is padded with spaces; a leading 0 can be part of the version
+    // ("09.00"), so only the padding is removed.
+    const auto first = result.find_first_not_of(' ');
+    const auto last = result.find_last_not_of(' ');
+    if (first == std::string::npos || last == std::string::npos)
         return "unknown";
-    return result.substr(first);
+    return result.substr(first, last - first + 1);
 }
 
 inline std::string LocalIp()
