@@ -4,6 +4,7 @@
 #include "audio.hpp"
 #include "controller.hpp"
 #include "core/runtime_journal.hpp"
+#include "stream/H264PresetTable.hpp"
 #include "stream/ReconnectPolicy.hpp"
 #include "stream/VideoDecoder.hpp"
 #include "video_out.hpp"
@@ -54,13 +55,17 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
     // Start with the 720p30 profile until measured playback on hardware supports
     // a higher default. The hardware decoder is sized for 1080p regardless.
     settings.profile = lunanx::QualityProfile::Low;
+    // The presets cap the hardware decoder's coded height at 1088, so a taller
+    // request would only end in the software fallback: clamp it before the offer
+    // is built (the coverage test applies the same clamp).
+    settings.height = lunanx::video::Ps4OfferedHeight(settings.height);
     const auto effective = lunanx::ResolvedPlaybackPreferences(settings);
     lunanx::LogRuntimeEvent("ps4", "playback_start", "height=" + std::to_string(effective.height) +
         " fps=" + std::to_string(effective.fps) + " mbps=" + std::to_string(effective.mbps));
     Audio audio(effective);
     lunanx::LogRuntimeEvent("ps4", "audio_ready", "enabled=" + std::to_string(effective.audio));
     // Hardware H.264 through sceVideodec2 when it opens, the FFmpeg path
-    // otherwise; decoder_selected and decoder_switch name the backend in use.
+    // otherwise; decoder_selected names the backend actually in use.
     auto decoder = lunanx::video::CreateVideoDecoder(effective.fps);
     lunanx::LogRuntimeEvent("ps4", "decoder_ready", std::string("backend=") + decoder->Backend());
 
@@ -120,49 +125,25 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
                         frame.reset();
                     }
                 }
-                const auto now = std::chrono::steady_clock::now();
-                if (now >= next_report)
-                {
-                    const auto stats = session->Stats();
-                    lunanx::LogRuntimeEvent("ps4", "playback_progress", "frames=" + std::to_string(displayed) +
-                        " video_rtp=" + std::to_string(stats.video_rtp_packets) +
-                        " audio_rtp=" + std::to_string(stats.audio_packets) +
-                        " gamepad_changes=" + std::to_string(stats.gamepad_changes));
-                    next_report = now + 5s;
-                }
                 std::this_thread::sleep_for(2ms);
             }
-            session->Stop(true);
-            // Read before the session goes away: the error is what decides whether
-            // this attempt is retried.
+            if (user_exit) break;
+            if (audio.Failed()) throw std::runtime_error("PS4 audio output failed");
             const auto error = session->Error();
-            session.reset();
-            lunanx::LogRuntimeEvent("ps4", "playback_stop", "frames=" + std::to_string(displayed) +
-                " audio_failed=" + std::to_string(audio.Failed()));
-            if (audio.Failed())
-                throw std::runtime_error("PS4 audio output stopped");
-            if (!error.empty())
-                throw std::runtime_error(error);
-            break;
+            if (!error.empty()) throw std::runtime_error(error);
+            if (session->Finished()) break;
         }
         catch (const std::exception& failure)
         {
-            // End the session that died before the next one starts, or Luna sees
-            // two and refuses the retry with a concurrent-session error.
-            if (session)
-            {
-                session->Stop(true);
-                session.reset();
-            }
-            // A dropped cloud session is retried with an increasing delay, up to
-            // kMaximumStreamReconnects: dying or hot-looping both strand the user.
-            if (user_exit || audio.Failed() || attempt >= lunanx::stream::kMaximumStreamReconnects)
-                throw;
-            const auto delay = lunanx::stream::ReconnectDelay(attempt);
-            lunanx::LogRuntimeEvent("ps4", "stream_reconnect", "attempt=" + std::to_string(attempt) +
-                " delay_ms=" + std::to_string(delay.count()) + " reason=" + failure.what());
-            std::this_thread::sleep_for(delay);
+            if (session) session->Stop(true);
+            const auto error = std::string(failure.what());
+            lunanx::LogRuntimeEvent("ps4", "stream_error", error);
+            const auto delay = lunanx::ReconnectDelay(attempt);
+            if (!delay) break;
+            status("Connection lost: " + error + ". Reconnecting...");
+            std::this_thread::sleep_for(*delay);
         }
     }
+    if (session) session->Stop(true);
 }
-}
+} // namespace lunaone::ps4
