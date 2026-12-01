@@ -56,7 +56,8 @@ test run that needs no Amazon account, no writable directory and no network:
 process and loaded modules, the allocator (256 small allocations, a
 1/4/16/64/128 MiB `malloc` ladder, raw `mmap`, an 8 MiB `std::vector`, a thread),
 filesystem access and directory creation with both `sceKernelStat` and libc
-`stat`, the journal, DNS, TCP, plain HTTP, HTTPS against the shipped trust store,
+`stat` (including a `mkdir`/`rmdir` probe on internal storage), the journal, DNS,
+TCP, plain HTTP, HTTPS against the shipped trust store,
 the TLS stack, and finally the exact `https://api.amazon.com/auth/create/codepair`
 request that sign-in makes first. Each line carries the raw code (`CURLcode`,
 PS4 kernel code, errno name); the viewer pages with Cross and Square, reruns with
@@ -122,7 +123,9 @@ stick is inserted and shows the path it wrote.
   no changes to streaming, playback, decoding, video/audio output or
   controller code.
 - The single test is one sign-in attempt after choosing the country. The log
-  now lands on the USB stick, so no file manager is needed.
+  was expected to land on the USB stick; the alpha 7 report shows `/mnt` is not
+  in this title's namespace, so that assumption was wrong and the USB line in
+  this build measures it instead of assuming it.
 - Before the request, the journal records the build label, console firmware,
   local IP, direct memory size, TLS record sizes, curl version and TLS
   backend, the CA bundle path and size, the return code of each TLS-related

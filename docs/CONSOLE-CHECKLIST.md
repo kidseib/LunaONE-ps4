@@ -56,7 +56,7 @@ never removes user data.
 | `firmware`, `process`, `memory pool`, `module random`, `netctl ip` | runtime | `module random` must be `loaded`; `netctl ip` must be your console's address. |
 | `malloc ...`, `mmap ...`, `vector 8mb`, `thread create` | allocator | `malloc 256x4k: 256/256` and `malloc 16mb: ok` mean the `curl 27` is not general memory exhaustion. |
 | `stat ...`, `stat abi ...` | filesystem + ABI | `/data/lunaone` is `mode=0700 uid=1` by design; `/data/lunaone-public` must be `mode=0755`. `stat abi` must say `ok`. |
-| `private dir write+read`, `public dir write+read`, `journal` | persistence | `ok` means the app can store the Amazon token and the log. |
+| `private dir write+read`, `public dir write+read`, `mkdir+rmdir public`, `journal` | persistence | `ok` means the app can store the Amazon token, create and remove a directory on internal storage, and write the log. |
 | `usb /mnt/usbN ...` | removable storage | `not visible: 0x80020002` on a normal title means `/mnt` is not in this process's namespace — expected, and the line that explains the alpha 6 USB report. When a stick is reachable, the line is its `write+read` result instead. |
 | `libcurl`, `curl features`, `curl_easy_init` | libcurl | `ssl_feature=1` is required. |
 | `mbedtls`, `tls records`, `psa_crypto_init`, `entropy 32b`, `trust store`, `cipher suites` | TLS stack | `tls records: in=16384 out=4096` is required; `trust store parse` must give 7 certificates. |
@@ -65,9 +65,9 @@ never removes user data.
 | `https www.amazon.com`, `https api.amazon.com` | TLS end to end | `curl=0` plus any HTTP status proves the handshake and trust store. |
 | `amazon codepair` | the failing request | `OK curl=0 status=200` means sign-in should work; `OUT_OF_MEMORY curl=27` reproduces alpha 5/6 with the detail on the same line. |
 
-Page 1 shows `FAIL` lines only and prints "(N more failure lines: Cross)" when
-there are more than fit. If it shows `amazon codepair: OK`, continue with
-section C; the sign-in failure is gone.
+Page 1 shows `FAIL` lines only and prints "(N more failure lines; Cross shows the
+report)" when there are more than fit. If it shows `amazon codepair: OK`,
+continue with section C; the sign-in failure is gone.
 
 ## A. Storage, journal and the readable copy
 
