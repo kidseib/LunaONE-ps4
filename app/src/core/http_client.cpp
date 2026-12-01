@@ -331,7 +331,7 @@ HttpResponse HttpClient::Request(
                 if (journal_request)
                     EndRuntimeOperation(
                         operation_id, "http", method, "ok",
-                        "transport=native" +
+                        std::string("transport=native") +
                             " url=" + safe_url +
                             " status=" + std::to_string(native.status) +
                             " bytes=" + std::to_string(native.bytes) +

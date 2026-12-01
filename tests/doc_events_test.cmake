@@ -41,7 +41,11 @@ file(GLOB_RECURSE sources
     "${ROOT}/app/*.h"
     "${ROOT}/app/*.cpp"
     "${ROOT}/app/*.hpp"
-    "${ROOT}/app/*.mm")
+    "${ROOT}/app/*.mm"
+    # The self-check is one translation unit in section files included by
+    # app/ps4/selfcheck.cpp; they are sources like any other and the names the
+    # docs cite are written there.
+    "${ROOT}/app/*.inc")
 
 set(all_sources "")
 foreach(source IN LISTS sources)
