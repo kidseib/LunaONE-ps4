@@ -300,18 +300,44 @@ void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
         Screen(display, {"LunaONE " LUNAONE_PS4_BUILD, "Running self-check...",
                          "No account is used and no user data is changed."});
         live.clear();
-        const SelfCheckResult result = RunSelfCheck(progress);
-
-        // The report keeps full lines (the end of a network line carries err=,
-        // ip= and errno=); wrapping belongs to the viewer.
+        SelfCheckResult result;
         std::vector<std::string> displayed;
         std::vector<std::string> failures;
-        for (const auto& line : result.lines)
+        try
         {
-            const auto parts = lunanx::WrapText(line, kScreenColumns);
-            displayed.insert(displayed.end(), parts.begin(), parts.end());
-            if (line.rfind("FAIL", 0) == 0)
-                failures.insert(failures.end(), parts.begin(), parts.end());
+            result = RunSelfCheck(progress);
+            // The report keeps full lines (the end of a network line carries
+            // err=, ip= and errno=); wrapping belongs to the viewer.
+            for (const auto& line : result.lines)
+            {
+                const auto parts = lunanx::WrapText(line, kScreenColumns);
+                displayed.insert(displayed.end(), parts.begin(), parts.end());
+                if (line.rfind("FAIL", 0) == 0)
+                    failures.insert(failures.end(), parts.begin(), parts.end());
+            }
+        }
+        catch (...)
+        {
+            // The heap the check measures can fail inside the check itself.
+            static const char* const kOutOfMemory[] = {
+                "LunaONE " LUNAONE_PS4_BUILD,
+                "",
+                "The self-check ran out of memory.",
+                "That is the answer: allocation fails",
+                "on this console, before any network.",
+                "",
+                "Circle: back"};
+            DrawStatic(display, kOutOfMemory,
+                       static_cast<int>(sizeof(kOutOfMemory) / sizeof(kOutOfMemory[0])));
+            GamepadState pad;
+            controller.Read(pad);
+            std::uint16_t held = pad.buttons;
+            std::uint16_t pressed = 0;
+            while ((pressed = Pressed(controller, held)) == 0)
+                std::this_thread::sleep_for(12ms);
+            if (exit_after)
+                ExitTitle();
+            return;
         }
         const std::size_t body_pages = std::max<std::size_t>(
             1, (displayed.size() + kBodyLines - 1) / kBodyLines);
@@ -336,10 +362,12 @@ void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
                 else
                     for (std::size_t index = 0; index < shown; ++index)
                         lines.push_back(failures[index]);
-                // Never let page 1 look complete when it is not.
+                // Never let page 1 look complete when it is not, and say where
+                // the rest is: Cross shows the full report, not a second
+                // failure page.
                 if (failures.size() > shown)
                     lines.push_back("(" + std::to_string(failures.size() - shown) +
-                                    " more failure lines: Cross)");
+                                    " more failure lines; Cross shows the report)");
             }
             else
             {
@@ -404,9 +432,8 @@ void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
             }
             catch (...)
             {
-                // The static screen remains the explanation.
+                // Redraw this screen: it is the only one that cannot fail.
             }
-            ExitTitle();
         }
     }
 }
@@ -418,7 +445,11 @@ void Run(VideoOut& display, Controller& controller)
 {
     for (;;)
     {
-        std::uint16_t previous = 0;
+        // A button still held when the self-check returns must not re-enter it:
+        // the state is seeded from the pad before the screen is drawn.
+        GamepadState pad;
+        controller.Read(pad);
+        std::uint16_t previous = pad.buttons;
         Screen(display, {"LunaONE " LUNAONE_PS4_BUILD,
                          "Cross: sign in to Amazon",
                          "Square: run self-check (no account needed)",
