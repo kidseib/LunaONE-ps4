@@ -22,7 +22,7 @@ curl --fail --location https://curl.se/ca/cacert.pem --output build/ps4/cacert.p
 app/ps4/package.sh build/ps4/lunaone_ps4 build/ps4/cacert.pem build/ps4
 ```
 
-The output is `build/ps4/LunaONE-PS4-alpha.3.pkg`. The build script records the exact source versions and SHA-256 hashes of [curl](https://curl.se/download/curl-8.23.0.tar.xz), [FFmpeg](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz), and the vendored TLS dependencies. FFmpeg is built with its default LGPL licensing. The 8×8 bitmap font is public-domain [font8x8](https://github.com/dhepper/font8x8).
+The output is `build/ps4/LunaONE-PS4-alpha.4.pkg`. The build script records the exact source versions and SHA-256 hashes of [curl](https://curl.se/download/curl-8.23.0.tar.xz), [FFmpeg](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz), and the vendored TLS dependencies. FFmpeg is built with its default LGPL licensing. The 8×8 bitmap font is public-domain [font8x8](https://github.com/dhepper/font8x8).
 
 ## Console validation
 

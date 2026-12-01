@@ -12,6 +12,7 @@
 #include <orbis/Sysmodule.h>
 #include <orbis/SystemService.h>
 #include <curl/curl.h>
+#include <psa/crypto.h>
 
 #include <cstdlib>
 #include <initializer_list>
@@ -222,8 +223,12 @@ int main()
         if (setenv("LUNAONE_DATA_DIR", "/data/lunaone", 0) != 0)
             throw std::runtime_error("Couldn't set the LunaONE storage path");
         lunanx::PrepareAppStorage();
-        if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
-            throw std::runtime_error("Couldn't initialize HTTPS");
+        const auto tls = psa_crypto_init();
+        if (tls != PSA_SUCCESS)
+            throw std::runtime_error("Couldn't initialize TLS crypto (" + std::to_string(tls) + ")");
+        const auto https = curl_global_init(CURL_GLOBAL_DEFAULT);
+        if (https != CURLE_OK)
+            throw std::runtime_error("HTTPS init (" + std::to_string(https) + "): " + curl_easy_strerror(https));
         const auto cleanup = std::unique_ptr<void, void (*)(void*)>(
             &display, [](void*) { curl_global_cleanup(); });
         Run(display, controller);
