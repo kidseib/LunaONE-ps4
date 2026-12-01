@@ -14,15 +14,85 @@ LUNANX_SOURCE_ORIGIN(u48d4781612355cd4f4c6, "48d4781612355cd4f4c6")
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <cstdio>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 
+#ifdef __ORBIS__
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace lunanx
 {
 namespace
 {
+
+#ifdef __ORBIS__
+// libcurl's informational trace is the only view of where setup fails on the
+// console. Only CURLINFO_TEXT lines reach the journal: headers, bodies and
+// cookies are never passed to it.
+int TraceText(CURL*, curl_infotype type, char* data, size_t size, void*)
+{
+    if (type != CURLINFO_TEXT || !data || size == 0)
+        return 0;
+    std::string text(data, size);
+    while (!text.empty() && (text.back() == '\0' || text.back() == '\n' || text.back() == '\r'))
+        text.pop_back();
+    // libcurl prints full URLs when it follows a redirect; they can carry
+    // signed query parameters, so the line is replaced before it is logged.
+    if (text.find("://") != std::string::npos)
+        text = "url_redacted";
+    for (char& character : text)
+        if (character == '\r' || character == '\n')
+            character = ' ';
+    if (text.size() > 200)
+        text.resize(200);
+    LogRuntimeEvent("ps4", "curl_text", text);
+    return 0;
+}
+
+void SetOption(CURL* curl, CURLoption option, long value, const char* name)
+{
+    const CURLcode result = curl_easy_setopt(curl, option, value);
+    if (result != CURLE_OK)
+        LogRuntimeEvent("ps4", "curl_setopt_failed",
+            "option=" + std::string(name) + " code=" + std::to_string(result));
+}
+
+void SetOption(CURL* curl, CURLoption option, const char* value, const char* name)
+{
+    const CURLcode result = curl_easy_setopt(curl, option, value);
+    if (result != CURLE_OK)
+        LogRuntimeEvent("ps4", "curl_setopt_failed",
+            "option=" + std::string(name) + " code=" + std::to_string(result));
+}
+
+// The package ships a reduced CA bundle. A missing or unreadable file is the
+// difference between a trust failure and a silent one.
+void ProbeCaBundle()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        constexpr const char* path = "/app0/cacert.pem";
+        const int descriptor = ::open(path, O_RDONLY);
+        long long size = -1;
+        if (descriptor >= 0)
+        {
+            const auto end = ::lseek(descriptor, 0, SEEK_END);
+            if (end >= 0)
+                size = static_cast<long long>(end);
+            ::close(descriptor);
+        }
+        LogRuntimeEvent("ps4", "ca_bundle",
+            "path=" + std::string(path) +
+            " open=" + (descriptor >= 0 ? "ok" : "fail") +
+            " size=" + std::to_string(size));
+    });
+}
+#endif
 
 void ConfigureTls(CURL* curl)
 {
@@ -31,10 +101,13 @@ void ConfigureTls(CURL* curl)
 #if defined(_WIN32) && defined(CURLSSLOPT_NATIVE_CA)
     curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
 #elif defined(__ORBIS__)
-    curl_easy_setopt(curl, CURLOPT_CAINFO, "/app0/cacert.pem");
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    SetOption(curl, CURLOPT_CAINFO, "/app0/cacert.pem", "CAINFO");
+    SetOption(curl, CURLOPT_PROTOCOLS_STR, "https", "PROTOCOLS_STR");
+    SetOption(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https", "REDIR_PROTOCOLS_STR");
+    SetOption(curl, CURLOPT_NOSIGNAL, 1L, "NOSIGNAL");
+    curl_easy_setopt(curl, CURLOPT_DEBUGFUNCTION, &TraceText);
+    SetOption(curl, CURLOPT_VERBOSE, 1L, "VERBOSE");
+    ProbeCaBundle();
 #endif
 }
 
@@ -145,8 +218,13 @@ HttpResponse HttpClient::Request(
     curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, user_agent.c_str());
     curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 1L);
+#ifdef __ORBIS__
+    SetOption(curl.get(), CURLOPT_CONNECTTIMEOUT, connect_timeout_seconds, "CONNECTTIMEOUT");
+    SetOption(curl.get(), CURLOPT_TIMEOUT, timeout_seconds, "TIMEOUT");
+#else
     curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, connect_timeout_seconds);
     curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, timeout_seconds);
+#endif
     curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, WriteBody);
     curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &response_body);
 #ifdef __APPLE__
