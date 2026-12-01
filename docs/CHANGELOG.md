@@ -3,6 +3,62 @@
 Every entry states what was verified and where. A package that has not run on a
 console is not "working"; it is "builds and validates".
 
+## alpha.8 — native HTTPS transport
+
+Package `LunaONE-PS4-alpha.8.pkg`, built by CI from `ps4-port`; the `.sha256`
+next to it in the release identifies it. The alpha 7 hardware results (firmware
+14.02) and the reasoning are in `docs/ALPHA8-FINDINGS.md`.
+
+### Fixed
+
+- **`curl 27` is not an allocation.** Every libcurl transfer - including a
+  connect-only socket test - returned `CURLE_OUT_OF_MEMORY`, status 0, in 0 ms,
+  with an empty error buffer, while `malloc` (128 MB), `mmap`, DNS, entropy, the
+  CA parse and 170 cipher suites all passed. In curl 8.23.0
+  `curl_easy_perform` returns that code when it cannot create its implicit multi
+  handle, and `Curl_multi_handle` fails on `Curl_wakeup_init()` - a pipe or
+  socketpair it needs for `curl_multi_wakeup`, which this application never
+  calls. The reported "out of memory" was an initialisation failure mapped to
+  OOM, before any socket existed.
+- **Sign-in has a transport that does not use libcurl.**
+  `app/src/core/native_https.cpp` speaks HTTPS over BSD sockets with the Mbed TLS
+  already in the package, with `MBEDTLS_SSL_VERIFY_REQUIRED` and host-name
+  verification against the shipped CA bundle. `HttpClient` keeps curl first and,
+  on the PS4 build, retries a failed request on the native transport, logging
+  `https_curl_failed_native_used` with both results.
+- **The readable log is really readable now.** Alpha 7 asked for `0755`/`0644`,
+  but both modes pass through the title's umask and a `077` umask produces
+  `0700`/`0600` - a directory no other process can enter, which is why FTP could
+  not see the file. The intended modes are applied with `sceKernelFchmod`, and
+  the file is verified by reopening it, checking mode and owner, and reading
+  journal lines back (the self-check line `public log file`).
+
+### Added
+
+- Self-check lines that identify the failing curl initialisation on the console:
+  `pipe`, `socketpair af_unix`, `loopback tcp` (the three wakeup backends) and
+  `curl multi init` (the public call that returns null).
+- Self-check lines for the new transport, independent of libcurl:
+  `native tcp api.amazon.com:443` (raw socket), `native https api.amazon.com`
+  and `native amazon codepair` - the exact sign-in request.
+
+### Unchanged on purpose
+
+- TLS verification is not relaxed anywhere: the native transport requires a
+  verified chain and a matching host name, and libcurl keeps
+  `CURLOPT_SSL_VERIFYPEER`/`VERIFYHOST` at 1/2.
+- `/data/lunaone` stays `0700`; nothing is deleted and no permission is widened.
+- Streaming, decoding, audio and input are untouched.
+
+### Verification
+
+- The native transport, compiled against Mbed TLS 3.6.7 (the packaged version)
+  and run on a Linux host, performed the live `create/codepair` request: HTTP
+  200 with a device code. `www.amazon.com` returned 200 over HTTPS and over
+  plain HTTP, and a certificate for another host was refused (`tls:-0x2700`).
+- PS4 cross-build, `pkg_validate` and the host suite run in CI.
+- **Not verified on a PS4.** The new self-check lines are the measurement.
+
 ## alpha.7 — runtime diagnostics
 
 Package `LunaONE-PS4-alpha.7.pkg`, built by CI from `ps4-port`, with
