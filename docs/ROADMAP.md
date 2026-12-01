@@ -15,7 +15,7 @@ Current build: **alpha.6** (`LUNAONE_PS4_VERSION`), package `LunaONE-PS4-alpha.6
 | Entropy / `psa_crypto_init` | physically verified (alpha 5) | alpha 4 added the random-module budget workaround |
 | HTTPS sign-in (`api.amazon.com`) | **fails on hardware** (alpha 5) | first request returns curl 27 (out of memory); alpha 6 instruments it |
 | USB diagnostics mirror | host-tested | `tests/log_mirror_test.cpp`: writes, fsync path, read-only root, late insertion, README |
-| Error screens / paging | host-tested (layout) | wrapping at 71 columns, 15 lines fit 720 px; needs one console screenshot |
+| Error screens / paging | host-tested (text only) | wrapping at 71 columns, body sized so the footer survives 15 lines; no console screenshot yet |
 | CA bundle trimming | host-tested | 8,622 B / 7 roots; chains verified for 10 Amazon endpoints; `ca_bundle_check` test |
 | TLS record sizing | host-tested | outgoing 4 KiB only; incoming stays 16 KiB after measuring `-0x7200` on www.amazon.com |
 | Firmware/IP/heap diagnostics | cross-compiled | `boot_env`, `heap_report`, `memory_probe`, `curl_env` lines |
@@ -30,8 +30,8 @@ Current build: **alpha.6** (`LUNAONE_PS4_VERSION`), package `LunaONE-PS4-alpha.6
 | Catalog UI (library, search) | not implemented on PS4 | upstream has `library_scene`, PS4 uses a simple list |
 | Settings/UI language | not implemented on PS4 | fixed English, `SetUiLanguage("en")` |
 | Update check / self-update | not implemented on PS4 | upstream has `update_check`; PS4 packages are manual |
-| Reproducible build + CI | implemented | `app/ps4/ci-build.sh`, `.github/workflows/ps4.yml`, pinned toolchain/LLVM/CA |
-| Release publication | automated | workflow publishes a GitHub Release and commits the package to `ps4-builds` |
+| Reproducible build + CI | implemented (host tests green in CI) | `app/ps4/ci-build.sh`, `.github/workflows/ps4.yml`, pinned toolchain/LLVM/CA |
+| Release publication | automated (PS4 job must run first) | workflow publishes `ps4-<label>` and commits the package to `ps4-builds` |
 
 ## References studied
 
