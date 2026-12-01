@@ -17,6 +17,12 @@ LUNANX_SOURCE_ORIGIN(u0d3bfc7911ff265ea710, "0d3bfc7911ff265ea710")
 #include <sstream>
 #include <sys/stat.h>
 
+#ifdef __ORBIS__
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace lunanx
 {
 namespace
@@ -27,6 +33,7 @@ std::mutex g_runtime_log_mutex;
 std::atomic<std::uint64_t> g_next_operation_id {1};
 std::string g_app_version = "unknown";
 
+#ifndef __ORBIS__
 std::uint64_t FileSize(const std::string& path)
 {
     struct stat info {};
@@ -34,6 +41,8 @@ std::uint64_t FileSize(const std::string& path)
         ? static_cast<std::uint64_t>(info.st_size)
         : 0;
 }
+
+#endif
 
 std::string Timestamp()
 {
@@ -67,6 +76,7 @@ std::string SingleLine(std::string text)
     return text;
 }
 
+#ifndef __ORBIS__
 void RotateIfNeeded()
 {
     const std::string& path = RuntimeJournalPath();
@@ -86,12 +96,57 @@ void AppendLine(const std::string& line)
     if (stream.is_open())
         stream << line << '\n';
 }
+#else
+void AppendLine(const std::string& line)
+{
+    // The application verifies the private directory before enabling diagnostics.
+    // A diagnostics failure must never interrupt authentication or a media worker.
+    try
+    {
+        const auto& path = RuntimeJournalPath();
+        const auto previous = path + ".previous";
+        const std::string record = line + '\n';
+        constexpr int flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK;
+        int fd = open(path.c_str(), flags, 0600);
+        if (fd < 0) return;
+        const auto size = lseek(fd, 0, SEEK_END);
+        if (size < 0)
+        {
+            close(fd);
+            return;
+        }
+        if (size >= static_cast<off_t>(kMaximumLogBytes))
+        {
+            close(fd);
+            if (std::rename(path.c_str(), previous.c_str()) != 0) return;
+            fd = open(path.c_str(), flags, 0600);
+            if (fd < 0) return;
+        }
+        std::size_t offset = 0;
+        while (offset < record.size())
+        {
+            const auto count = write(fd, record.data() + offset, record.size() - offset);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) break;
+            offset += static_cast<std::size_t>(count);
+        }
+        close(fd);
+    }
+    catch (...)
+    {
+    }
+}
+#endif
 
 } // namespace
 
 const std::string& RuntimeJournalPath()
 {
+#ifdef __ORBIS__
+    static const std::string path = AppHomePath() + "/ps4-runtime.log";
+#else
     static const std::string path = AppHomePath() + "/runtime.log";
+#endif
     return path;
 }
 
@@ -139,7 +194,13 @@ void LogRuntimeEvent(
     std::string line =
         Timestamp() + " category=" + SingleLine(category) +
         " event=" + SingleLine(event);
+#ifdef __ORBIS__
+    // Shared code may pass server-provided text and protocol payloads in detail.
+    // PS4 diagnostics persist only event names and local, structured PS4 values.
+    if (category == "ps4" && !detail.empty())
+#else
     if (!detail.empty())
+#endif
         line += " detail=" + SingleLine(detail);
     AppendLine(line);
 }

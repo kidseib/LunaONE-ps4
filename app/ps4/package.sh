@@ -21,7 +21,7 @@ export DOTNET_BUNDLE_EXTRACT_BASE_DIR="$stage/.dotnet"
 
 title_id=LUNA00001
 content_id="IV0000-${title_id}_00-LUNAONEPS4000000"
-version=00.04
+version=00.05
 
 mkdir -p "$stage/sce_sys/about" "$stage/sce_module"
 "$tools/create-fself" -in="$elf" -out="$stage/orbis.oelf" --eboot "$stage/eboot.bin" --paid 0x3800000000000011
@@ -50,4 +50,4 @@ pkgtool="$tools/PkgTool.Core"
     "$tools/create-gp4" -out pkg.gp4 --content-id="$content_id"         --files "eboot.bin cacert.pem sce_sys/icon0.png sce_sys/param.sfo sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx"
     "$pkgtool" pkg_build pkg.gp4 "$stage"
 )
-mv -- "$stage/$content_id.pkg" "$out/LunaONE-PS4-alpha.4.pkg"
+mv -- "$stage/$content_id.pkg" "$out/LunaONE-PS4-alpha.5.pkg"

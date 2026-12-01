@@ -22,8 +22,34 @@ curl --fail --location https://curl.se/ca/cacert.pem --output build/ps4/cacert.p
 app/ps4/package.sh build/ps4/lunaone_ps4 build/ps4/cacert.pem build/ps4
 ```
 
-The output is `build/ps4/LunaONE-PS4-alpha.4.pkg`. The build script records the exact source versions and SHA-256 hashes of [curl](https://curl.se/download/curl-8.23.0.tar.xz), [FFmpeg](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz), and the vendored TLS dependencies. FFmpeg is built with its default LGPL licensing. The 8×8 bitmap font is public-domain [font8x8](https://github.com/dhepper/font8x8).
+The output is `build/ps4/LunaONE-PS4-alpha.5.pkg`. The build script records the exact source versions and SHA-256 hashes of [curl](https://curl.se/download/curl-8.23.0.tar.xz), [FFmpeg](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz), and the vendored TLS dependencies. FFmpeg is built with its default LGPL licensing. The 8×8 bitmap font is public-domain [font8x8](https://github.com/dhepper/font8x8).
 
 ## Console validation
 
 If the package opens, check that it displays an Amazon activation code, lists games after activation, and shows live video and plays audio when a game starts. Verify that DualShock 4 input reaches the game and that the return chord ends the stream. These checks require a PS4 and a Luna account with a playable game.
+
+## Diagnostics
+
+After reproducing an issue, open a PS4 homebrew file manager and copy
+`/data/lunaone/ps4-runtime.log` to USB. If it exists, also copy
+`/data/lunaone/ps4-runtime.log.previous`. The current log is appended across launches
+and rotated at 512 KiB. The log records stage names, transport codes and media
+counters. Share only these two log files. A failure before the private storage
+folder opens can be reported using the on-screen error.
+
+## Alpha 5 verification status
+
+- Physical PS4 testing reached the storage permission error on alpha 2 and
+  reached HTTPS initialization on alpha 3. Alpha 4 addresses the PS4 entropy
+  request limit implicated in the HTTPS startup error.
+- Alpha 5 adds stage and media diagnostics, uses a 720p30 software-decoding
+  profile, and sets native socket address lengths for WebRTC.
+- The catalog's Triangle button saves the audio setting. On startup, Cross
+  uses the saved sign-in and Triangle starts an account sign-in.
+- The current package still needs console confirmation of device-code
+  activation, catalog loading, persisted login and settings, stream startup,
+  sustained video/audio/input, and clean exit.
+- After the first successful stream, test a return to the game list, a
+  second launch, and recovery from a temporary network disconnect. The quality
+  ceiling should be revisited after obtaining frame and packet counters
+  from a physical PS4.

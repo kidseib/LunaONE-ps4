@@ -48,6 +48,9 @@ int udp_socket_open(UdpSocket* udp_socket, int family, int port) {
   switch (family) {
     case AF_INET6:
       udp_socket->fd = socket(AF_INET6, SOCK_DGRAM, 0);
+#ifdef __ORBIS__
+      udp_socket->bind_addr.sin6.sin6_len = sizeof(udp_socket->bind_addr.sin6);
+#endif
       udp_socket->bind_addr.sin6.sin6_family = AF_INET6;
       udp_socket->bind_addr.sin6.sin6_port = htons(port);
       udp_socket->bind_addr.sin6.sin6_addr = in6addr_any;
@@ -58,6 +61,9 @@ int udp_socket_open(UdpSocket* udp_socket, int family, int port) {
     case AF_INET:
     default:
       udp_socket->fd = socket(AF_INET, SOCK_DGRAM, 0);
+#ifdef __ORBIS__
+      udp_socket->bind_addr.sin.sin_len = sizeof(udp_socket->bind_addr.sin);
+#endif
       udp_socket->bind_addr.sin.sin_family = AF_INET;
       udp_socket->bind_addr.sin.sin_port = htons(port);
       udp_socket->bind_addr.sin.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -144,12 +150,18 @@ int udp_socket_sendto(UdpSocket* udp_socket, Address* addr, const uint8_t* buf, 
 
   switch (addr->family) {
     case AF_INET6:
+#ifdef __ORBIS__
+      addr->sin6.sin6_len = sizeof(addr->sin6);
+#endif
       addr->sin6.sin6_family = AF_INET6;
       sa = (struct sockaddr*)&addr->sin6;
       sock_len = sizeof(struct sockaddr_in6);
       break;
     case AF_INET:
     default:
+#ifdef __ORBIS__
+      addr->sin.sin_len = sizeof(addr->sin);
+#endif
       addr->sin.sin_family = AF_INET;
       sa = (struct sockaddr*)&addr->sin;
       sock_len = sizeof(struct sockaddr_in);
@@ -246,12 +258,18 @@ int tcp_socket_connect(TcpSocket* tcp_socket, Address* addr) {
 
   switch (addr->family) {
     case AF_INET6:
+#ifdef __ORBIS__
+      addr->sin6.sin6_len = sizeof(addr->sin6);
+#endif
       addr->sin6.sin6_family = AF_INET6;
       sa = (struct sockaddr*)&addr->sin6;
       sock_len = sizeof(struct sockaddr_in6);
       break;
     case AF_INET:
     default:
+#ifdef __ORBIS__
+      addr->sin.sin_len = sizeof(addr->sin);
+#endif
       addr->sin.sin_family = AF_INET;
       sa = (struct sockaddr*)&addr->sin;
       sock_len = sizeof(struct sockaddr_in);
