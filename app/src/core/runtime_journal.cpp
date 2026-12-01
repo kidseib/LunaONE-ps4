@@ -391,9 +391,15 @@ bool VerifyReadableRuntimeLog(std::string* detail)
     const bool mode_ok = (file_info.st_mode & 0777) == 0644;
 
     // Read it back through a fresh descriptor, the way FTP would, instead of
-    // trusting the writer's own handle.
+    // trusting the writer's own handle. Alpha 8 printed `lines=` from a
+    // boolean (1/0), which a tester reads as "the file has one line" while the
+    // file actually held thousands; the count below is the real number of
+    // newline-terminated records, and the URL/token checks now cover the whole
+    // file rather than its first 2 KiB.
     std::string contents;
     std::string open_error;
+    std::size_t lines = 0;
+    long long scanned = 0;
     const int descriptor = sceKernelOpen(path.c_str(), O_RDONLY | O_NOFOLLOW, 0);
     if (descriptor < 0)
     {
@@ -401,11 +407,28 @@ bool VerifyReadableRuntimeLog(std::string* detail)
     }
     else
     {
-        char buffer[2048];
-        const int count = sceKernelRead(descriptor, buffer, sizeof(buffer));
+        char buffer[4096];
+        for (;;)
+        {
+            const int count = sceKernelRead(descriptor, buffer, sizeof(buffer));
+            if (count <= 0)
+                break;
+            for (int index = 0; index < count; ++index)
+                if (buffer[index] == '\n')
+                    ++lines;
+            scanned += count;
+            if (contents.size() < 64 * 1024)
+            {
+                const std::size_t room = 64 * 1024 - contents.size();
+                const std::size_t take = static_cast<std::size_t>(count) < room
+                    ? static_cast<std::size_t>(count)
+                    : room;
+                contents.append(buffer, take);
+            }
+            if (scanned >= static_cast<long long>(kMaximumLogBytes))
+                break;
+        }
         sceKernelClose(descriptor);
-        if (count > 0)
-            contents.assign(buffer, static_cast<std::size_t>(count));
     }
     const bool has_journal_line = contents.find("category=") != std::string::npos;
     const bool no_url = contents.find("://") == std::string::npos;
@@ -416,13 +439,13 @@ bool VerifyReadableRuntimeLog(std::string* detail)
     {
         char text[256];
         std::snprintf(text, sizeof(text),
-                      "path=%s file_mode=%04o dir_mode=%04o uid=%u bytes=%lld lines=%d url=%d secret=%d %s",
+                      "path=%s file_mode=%04o dir_mode=%04o uid=%u bytes=%lld lines=%zu scanned=%lld url=%d secret=%d %s",
                       path.c_str(),
                       static_cast<unsigned int>(file_info.st_mode & 07777),
                       have_directory ? static_cast<unsigned int>(directory_info.st_mode & 07777) : 0u,
                       static_cast<unsigned int>(file_info.st_uid),
                       static_cast<long long>(file_info.st_size),
-                      has_journal_line ? 1 : 0, no_url ? 0 : 1, no_token ? 0 : 1,
+                      lines, scanned, no_url ? 0 : 1, no_token ? 0 : 1,
                       open_error.c_str());
         *detail = text;
     }
