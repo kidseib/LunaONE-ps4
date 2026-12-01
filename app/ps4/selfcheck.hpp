@@ -1,0 +1,1 @@
+__SELFCHECK_HPP__
