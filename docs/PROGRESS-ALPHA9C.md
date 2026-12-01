@@ -4,7 +4,8 @@ Source: branch `ps4-port`, commits `23c0c91` (interface, Frame, adaptive decoder
 host test), `cde17c8` (software decoder implements the interface, playback no
 longer includes .cpp files), `3df5ac0` (PS4 decoder health and DPB handling),
 `7e6504e` (both decoders as real sources), `21363e1` (docs), `28ce7f3` (audit
-fix: infallible switch, throwing-factory test).
+fix: infallible switch, throwing-factory test), `55362da` (claim corrections),
+and the concurrency fix that follows it.
 
 ## What changed
 
@@ -44,6 +45,14 @@ null so playback keeps its last picture, and one line
 failure. `tests/decoder_fallback_test.cpp` covers that path as well as the
 successful one.
 
+A second audit found the swap raced the playback thread: `Submit` runs on the
+session's network thread and `TakeFrame` on the playback thread, so a frame read
+could touch the backend while it was being destroyed. One mutex now guards the
+backend pointers and the failure state in every method, with the
+build-before-release order kept inside the lock. The test passes normally, under
+ASan/UBSan and under TSan (TSan only runs with ASLR disabled in this sandbox;
+the bare run's segfault was the sandbox, not the code).
+
 ### Buffers and the DPB contract
 
 The frame ring is `kDpbFrames + kPipelineDepth` = 6 slots with
@@ -65,8 +74,10 @@ swapped red and blue.
 (`kOfferHighProfile`/preferences can raise it to High), parses
 `profile-level-id` from the answer and journals it (`video_codec`). The decoder
 presets cover High 4.2, High 5.1, High at a 1080 coded height and Constrained
-Baseline 3.1, so the negotiated answer is inside the preset set; the coded size
-covers 720p and 1080p without re-creating the decoder.
+Baseline 3.1. `playback_preferences.cpp` also maps the Medium quality preference
+to a Main (`4d00`) offer, which **no** preset covers, so that path falls back to
+software; adding `{77, ...}` or dropping the offer is an open item. The coded
+size covers 720p and 1080p without re-creating the decoder.
 
 ### Build
 
@@ -83,17 +94,22 @@ reporting `software`, hardware not used again, frames still flowing; plus a
 throwing factory that must not crash and must report `none`. CI runs it in the
 host job. Locally the assertions pass and the stub logger prints exactly
 `decoder_switch` / `decoder_selected backend=software` / `decoder_switch_failed`.
-- CI on `21363e1` (code as audited) is green, host tests included, and the PS4
-PKG built from it; `28ce7f3` is the final commit of the pass and its run is
-checked at hand-off.
-- PKG for `21363e1`: 10,027,008 bytes, sha256
-`9336a73b91c9fa313a2561dff439d4e0b41e3c7d07d78b6aa6ba668d37c4bb0f`,
-`build-commit.txt` names that commit.
+- The same test is clean under ASan/UBSan and under TSan (with ASLR disabled for
+this sandbox).
+- CI on `21363e1` and on `55362da` is green, host tests included, and the PS4 PKG
+built from each.
+- PKG for `55362da`: 10,027,008 bytes, sha256
+`3243f3efabd8bd74cd8fd55b12b03f89337cf9745335ae92ec1f3c0943e2efa2`,
+`build-commit.txt` names that commit. The concurrency fix is verified the same
+way at hand-off.
 
 ## Not verified
 
 - No console run: `sceVideodec2` opening, decoding, the DPB ring and the fallback
 are unproven on hardware. The fallback is proven by the host test, not by a real
 failing decoder.
-- The negotiated profile depends on the answer Luna sends; the presets cover the
-profiles LunaONE can offer, not an arbitrary one.
+- `Ps4HardwareDecoder::needs_idr_` is written on the decode worker and read in
+`Submit`; it is a plain bool, and the worker's access is not proven to share
+`Submit`'s mutex. It can only cause one redundant submission or one dropped
+keyframe check, not memory corruption, and it is recorded here rather than
+claimed fixed.

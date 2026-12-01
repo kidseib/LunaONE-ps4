@@ -7,6 +7,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <utility>
@@ -17,6 +18,10 @@ namespace lunanx::video
 // decoder built by |make_software| - once, never back. The swap happens inside
 // Submit/TakeFrame, so playback keeps one object and Backend() always names what
 // is decoding now.
+//
+// Submit is called from the session's network thread and TakeFrame from the
+// playback thread, so every access to the backend pointers and to the failure
+// state is serialised by one mutex; the swap can otherwise race a frame read.
 //
 // The switch cannot fail the stream: the software decoder is constructed before
 // the hardware one is released, and if its construction throws the object stays
@@ -30,13 +35,15 @@ class AdaptiveVideoDecoder final : public VideoDecoder
                          std::function<std::unique_ptr<VideoDecoder>()> make_software)
         : hardware_(std::move(hardware)), make_software_(std::move(make_software))
     {
-        if (!hardware_) StartSoftware();
+        std::lock_guard lock(mutex_);
+        if (!hardware_) StartSoftwareLocked();
     }
 
     bool Submit(std::span<const std::uint8_t> bytes) override
     {
+        std::lock_guard lock(mutex_);
         if (unavailable_) return false;
-        if (hardware_ && hardware_->FailureReason()) SwitchIfNeeded();
+        if (hardware_ && hardware_->FailureReason()) SwitchLocked();
         VideoDecoder* active = hardware_ ? hardware_.get() : software_.get();
         if (!active) return false;
         return active->Submit(bytes);
@@ -44,29 +51,44 @@ class AdaptiveVideoDecoder final : public VideoDecoder
 
     std::shared_ptr<Frame> TakeFrame() override
     {
+        std::lock_guard lock(mutex_);
         // The last picture the hardware produced is delivered before the switch
         // releases it: the stream is already fragile at this moment, and dropping
         // a finished frame would stutter for no reason.
         std::shared_ptr<Frame> pending;
         if (hardware_) pending = hardware_->TakeFrame();
-        if (hardware_ && hardware_->FailureReason()) SwitchIfNeeded();
+        if (hardware_ && hardware_->FailureReason()) SwitchLocked();
         if (pending) return pending;
         return software_ ? software_->TakeFrame() : nullptr;
     }
 
     const char* Backend() const override
     {
+        std::lock_guard lock(mutex_);
+        return BackendLocked();
+    }
+
+    // Exposed for tests: true once the stream has moved to the software decoder.
+    bool FellBack() const
+    {
+        std::lock_guard lock(mutex_);
+        return !hardware_ && software_ != nullptr;
+    }
+    // True when no backend is available (software construction failed).
+    bool Unavailable() const
+    {
+        std::lock_guard lock(mutex_);
+        return unavailable_;
+    }
+
+  private:
+    const char* BackendLocked() const
+    {
         if (hardware_) return "sceVideodec2";
         return software_ ? "software" : "none";
     }
 
-    // Exposed for tests: true once the stream has moved to the software decoder.
-    bool FellBack() const { return !hardware_ && software_ != nullptr; }
-    // True when no backend is available (software construction failed).
-    bool Unavailable() const { return unavailable_; }
-
-  private:
-    void StartSoftware()
+    void StartSoftwareLocked()
     {
         try
         {
@@ -78,10 +100,10 @@ class AdaptiveVideoDecoder final : public VideoDecoder
             LogRuntimeEvent("video", "decoder_unavailable", std::string("backend=none reason=") + failure.what());
             return;
         }
-        LogRuntimeEvent("video", "decoder_selected", std::string("backend=") + Backend());
+        LogRuntimeEvent("video", "decoder_selected", std::string("backend=") + BackendLocked());
     }
 
-    void SwitchIfNeeded()
+    void SwitchLocked()
     {
         if (!hardware_) return;
         const char* reason = hardware_->FailureReason();
@@ -112,6 +134,7 @@ class AdaptiveVideoDecoder final : public VideoDecoder
         LogRuntimeEvent("video", "decoder_selected", "backend=software");
     }
 
+    mutable std::mutex mutex_;
     std::unique_ptr<VideoDecoder> hardware_;
     std::function<std::unique_ptr<VideoDecoder>()> make_software_;
     std::unique_ptr<VideoDecoder> software_;
