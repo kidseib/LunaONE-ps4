@@ -19,6 +19,8 @@ LUNANX_SOURCE_ORIGIN(u0d3bfc7911ff265ea710, "0d3bfc7911ff265ea710")
 #include <sys/stat.h>
 
 #ifdef __ORBIS__
+#include <orbis/libkernel.h>
+
 #include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
@@ -39,6 +41,12 @@ LogMirror g_log_mirror;
 std::mutex g_mirror_mutex;
 std::vector<std::string> g_mirror_roots;
 std::string g_mirror_name = "ps4-runtime.log";
+#ifdef __ORBIS__
+// The readable copy. Guarded by g_runtime_log_mutex like the private file, so
+// it needs no lock of its own: every writer already holds that mutex.
+int g_readable_log_fd = -1;
+std::string g_readable_log_path;
+#endif
 constexpr const char* kUsbReadme =
     "LunaONE for PS4 - runtime log\n"
     "\n"
@@ -133,11 +141,42 @@ void AppendLine(const std::string& line)
     }
 }
 #else
+void WriteReadableLine(const std::string& line)
+{
+    if (g_readable_log_fd < 0)
+        return;
+    // The readable copy is capped like the private journal so a console that is
+    // left running cannot fill /data with it.
+    if (lseek(g_readable_log_fd, 0, SEEK_END) >= static_cast<off_t>(kMaximumLogBytes))
+    {
+        close(g_readable_log_fd);
+        const std::string previous = g_readable_log_path + ".previous";
+        std::remove(previous.c_str());
+        std::rename(g_readable_log_path.c_str(), previous.c_str());
+        g_readable_log_fd = open(g_readable_log_path.c_str(),
+                                 O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (g_readable_log_fd < 0)
+            return;
+    }
+    const std::string record = line + '\n';
+    std::size_t offset = 0;
+    while (offset < record.size())
+    {
+        const auto count = write(g_readable_log_fd, record.data() + offset,
+                                 record.size() - offset);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0)
+            break;
+        offset += static_cast<std::size_t>(count);
+    }
+}
+
 void AppendLine(const std::string& line)
 {
     // The application verifies the private directory before enabling diagnostics.
-    // A private-log failure must neither interrupt authentication nor a media
-    // worker, so nothing here throws or blocks the USB copy.
+    // A private-log failure must neither interrupt authentication or a media
+    // worker nor silence the USB copy, which is often the only readable log.
     try
     {
         const auto& path = RuntimeJournalPath();
@@ -177,6 +216,7 @@ void AppendLine(const std::string& line)
         if (g_log_mirror.Active())
             g_log_mirror.Write(line);
     }
+    WriteReadableLine(line);
 }
 #endif
 
@@ -225,6 +265,63 @@ void ShutdownRuntimeJournal()
     AppendLine(
         Timestamp() + " category=app event=clean_shutdown version=" +
         SingleLine(g_app_version));
+#ifdef __ORBIS__
+    if (g_readable_log_fd >= 0)
+    {
+        close(g_readable_log_fd);
+        g_readable_log_fd = -1;
+    }
+#endif
+}
+
+bool EnableReadableRuntimeLog(const std::string& directory, std::string* detail)
+{
+    std::lock_guard<std::mutex> lock(g_runtime_log_mutex);
+#ifdef __ORBIS__
+    if (g_readable_log_fd >= 0)
+    {
+        if (detail)
+            *detail = "path=" + g_readable_log_path;
+        return true;
+    }
+    // 0755: another title may read this directory and its files. Nothing here
+    // comes from a token, a cookie or a request body.
+    const int made = sceKernelMkdir(directory.c_str(), 0755);
+    if (made != 0 && made != static_cast<int>(ORBIS_KERNEL_ERROR_EEXIST))
+    {
+        if (detail)
+            *detail = "mkdir=" + std::to_string(made);
+        return false;
+    }
+    const std::string path = directory + "/ps4-runtime.log";
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0)
+    {
+        if (detail)
+            *detail = "open_errno=" + std::to_string(errno);
+        return false;
+    }
+    g_readable_log_fd = fd;
+    g_readable_log_path = path;
+    if (detail)
+        *detail = "path=" + path;
+    return true;
+#else
+    (void)directory;
+    if (detail)
+        *detail = "unsupported";
+    return false;
+#endif
+}
+
+std::string ReadableRuntimeLogPath()
+{
+#ifdef __ORBIS__
+    std::lock_guard<std::mutex> lock(g_runtime_log_mutex);
+    return g_readable_log_path;
+#else
+    return {};
+#endif
 }
 
 void LogRuntimeEvent(

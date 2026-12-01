@@ -31,6 +31,15 @@ void EndRuntimeOperation(
 std::string SanitizeRuntimeUrl(const std::string& url);
 const std::string& RuntimeJournalPath();
 
+// Mirrors the journal into a directory another title can read. The private
+// journal lives in a 0700 directory because the Amazon device token is stored
+// next to it, which also stops GoldHEN's FTP server and file managers from
+// opening it; this copy holds only the already-redacted journal lines. Returns
+// false (with a short reason in |detail|) instead of throwing.
+bool EnableReadableRuntimeLog(
+    const std::string& directory, std::string* detail = nullptr);
+std::string ReadableRuntimeLogPath();
+
 // Copies the journal to a removable stick while the app runs, so a PS4 that
 // fails before its private log can be collected still leaves evidence. Roots
 // are tried in order (/mnt/usb0, /mnt/usb1...). Every failure is silent: the
