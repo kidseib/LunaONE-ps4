@@ -35,6 +35,11 @@ namespace
 {
 
 #ifdef __ORBIS__
+// Media downloads are buffered in memory on the console, so the transport is
+// given an explicit bound: the clips fetched here are a few megabytes, and a
+// hostile or mistaken URL must not be able to exhaust the heap.
+constexpr std::size_t kNativeDownloadLimit = 128u << 20;
+
 // libcurl's informational trace is the only view of where setup fails on the
 // console. Only CURLINFO_TEXT lines reach the journal: headers, bodies and
 // cookies are never passed to it.
@@ -204,6 +209,48 @@ HttpResponse HttpClient::Request(
         ? BeginRuntimeOperation("http", method, "url=" + safe_url)
         : 0;
 
+#ifdef __ORBIS__
+    // Alpha 8 hardware evidence: `curl_multi_init()` returns null and every
+    // curl transfer fails with 27 in 0 ms, while the native transport answered
+    // the real `create/codepair` request (status 200) with certificate and
+    // host-name verification on. On the console the native transport is
+    // therefore the transport: libcurl is not invoked at all, so a broken
+    // legacy path cannot add delay, duplicate a request or mask a working one.
+    // The curl code below stays for desktop builds and for a future curl fix.
+    if (NativeHttpsAvailable())
+    {
+        const auto native = NativeHttpRequest(
+            method, url, user_agent, headers, body, timeout_seconds);
+        if (!native.ok)
+        {
+            const std::string detail =
+                std::string("transport=native") + " url=" + safe_url +
+                " error=" + native.error +
+                " elapsed_ms=" + std::to_string(native.elapsed_ms);
+            if (journal_request)
+                EndRuntimeOperation(operation_id, "http", method, "error", detail);
+            else if (artwork_request)
+                LogRuntimeEvent("http", "artwork_error", detail);
+            else
+                LogRuntimeEvent("http", "session_poll_error", detail);
+            throw std::runtime_error(
+                "HTTP " + method + " failed for " + safe_url + ": " + native.error);
+        }
+        if (journal_request)
+            EndRuntimeOperation(
+                operation_id, "http", method, "ok",
+                std::string("transport=native") + " url=" + safe_url +
+                    " status=" + std::to_string(native.status) +
+                    " bytes=" + std::to_string(native.bytes) +
+                    " tls=" + std::to_string(native.verify) +
+                    " elapsed_ms=" + std::to_string(native.elapsed_ms));
+        return HttpResponse{
+            static_cast<long>(native.status),
+            std::move(native.body),
+            std::move(native.error_type)};
+    }
+#endif
+
     CURL* raw = curl_easy_init();
     if (!raw)
     {
@@ -305,56 +352,6 @@ HttpResponse HttpClient::Request(
             LogRuntimeEvent("http", "artwork_error", detail.str());
         else
             LogRuntimeEvent("http", "session_poll_error", detail.str());
-#ifdef __ORBIS__
-        // Alpha 7's console run showed every curl transfer failing with code
-        // 27 in zero milliseconds, before any socket activity, while the heap,
-        // DNS and the TLS primitives all worked. In curl 8.23.0 that code is
-        // also what `curl_easy_perform` returns when its implicit multi handle
-        // cannot be created, and multi creation fails on the wakeup pipe. No
-        // public curl option avoids that handle, so the request is retried on
-        // this application's own socket + Mbed TLS transport (certificate and
-        // host verification are required there too).
-        //
-        // Only a failure that provably never reached Amazon is retried. A
-        // timeout, a receive error or a partial transfer can mean the request
-        // was served, and callers POST non-idempotent operations (device code,
-        // player login, game session), so retrying those could create a second
-        // cloud session on the account.
-        const bool never_reached_the_wire =
-            result == CURLE_OUT_OF_MEMORY || result == CURLE_FAILED_INIT ||
-            result == CURLE_COULDNT_RESOLVE_HOST ||
-            result == CURLE_COULDNT_RESOLVE_PROXY ||
-            result == CURLE_COULDNT_CONNECT ||
-            result == CURLE_UNSUPPORTED_PROTOCOL ||
-            result == CURLE_SSL_CONNECT_ERROR;
-        if (never_reached_the_wire && NativeHttpsAvailable())
-        {
-            const auto native = NativeHttpRequest(
-                method, url, user_agent, headers, body, timeout_seconds);
-            LogRuntimeEvent(
-                "ps4", "https_curl_failed_native_used",
-                "curl=" + std::to_string(static_cast<int>(result)) +
-                    " transport_ok=" + (native.ok ? "1" : "0") +
-                    " status=" + std::to_string(native.status) +
-                    " tls=" + std::to_string(native.verify) +
-                    " ms=" + std::to_string(native.elapsed_ms) +
-                    (native.error.empty() ? "" : " error=" + native.error));
-            if (native.ok)
-            {
-                if (journal_request)
-                    EndRuntimeOperation(
-                        operation_id, "http", method, "ok",
-                        std::string("transport=native") +
-                            " url=" + safe_url +
-                            " status=" + std::to_string(native.status) +
-                            " bytes=" + std::to_string(native.bytes) +
-                            " tls=" + std::to_string(native.verify) +
-                            " elapsed_ms=" + std::to_string(native.elapsed_ms));
-                return HttpResponse{
-                    static_cast<long>(native.status), std::move(native.body), {}};
-            }
-        }
-#endif
         throw std::runtime_error(
             "HTTP " + method + " failed for " + safe_url + ": " +
             curl_easy_strerror(result));
@@ -413,6 +410,44 @@ void HttpClient::DownloadToFile(
     const std::function<void(long long, long long)>& on_progress,
     const std::function<bool()>& is_cancelled) const
 {
+#ifdef __ORBIS__
+    // The console's curl cannot make a request, so the download uses the same
+    // native transport as every other PS4 request: bounded body, cancel check
+    // before the write and no file left behind on failure.
+    if (NativeHttpsAvailable())
+    {
+        if (is_cancelled && is_cancelled())
+            throw std::runtime_error("Advertisement download cancelled");
+        const auto native = NativeHttpRequest(
+            "GET", url, user_agent, headers, {}, 120, "/app0/cacert.pem",
+            kNativeDownloadLimit);
+        if (!native.ok || native.status < 200 || native.status >= 300)
+            throw std::runtime_error(
+                "Advertisement download failed (HTTP " +
+                std::to_string(native.status) + "): " +
+                (native.error.empty() ? "status" : native.error));
+        if (on_progress)
+            on_progress(0, static_cast<long long>(native.bytes));
+        FILE* native_file = std::fopen(destination.c_str(), "wb");
+        if (!native_file)
+            throw std::runtime_error("Could not create the advertisement media file");
+        const std::size_t written =
+            std::fwrite(native.body.data(), 1, native.body.size(), native_file);
+        std::fclose(native_file);
+        if (written != native.body.size() || (is_cancelled && is_cancelled()))
+        {
+            std::remove(destination.c_str());
+            if (is_cancelled && is_cancelled())
+                throw std::runtime_error("Advertisement download cancelled");
+            throw std::runtime_error("Advertisement download was incomplete");
+        }
+        if (on_progress)
+            on_progress(static_cast<long long>(native.bytes),
+                        static_cast<long long>(native.bytes));
+        return;
+    }
+#endif
+
     FILE* output = std::fopen(destination.c_str(), "wb");
     if (!output)
         throw std::runtime_error("Could not create the advertisement media file");
@@ -471,6 +506,12 @@ int HttpClient::MeasureTcpHandshakeLatencyMs(
     const std::string& url,
     long timeout_ms) const noexcept
 {
+#ifdef __ORBIS__
+    // A measured TCP connect on the native transport, which is what the
+    // console actually uses. No TLS and no request, so the value is one RTT.
+    if (NativeHttpsAvailable())
+        return NativeTcpLatencyMs(url, timeout_ms);
+#endif
     CURL* raw = curl_easy_init();
     if (!raw)
         return -1;
