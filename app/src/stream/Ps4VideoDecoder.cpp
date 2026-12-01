@@ -16,6 +16,7 @@
 
 #include "core/runtime_journal.hpp"
 #include "stream/DecodeQueuePolicy.hpp"
+#include "stream/H264PresetTable.hpp"
 #include "stream/VideoDecoder.hpp"
 
 #include <orbis/libkernel.h>
@@ -174,7 +175,7 @@ constexpr std::size_t kDirectAlignment = 0x4000;
 // failure mode this pass exists for: after these bounds the stream continues on
 // the software decoder instead of showing a frozen frame forever.
 constexpr int kMaximumConsecutiveErrors = 3;
-constexpr int kUnitsWithoutPicture = 90; // about 3 s at 30 fps
+constexpr int kUnitsWithoutPicture = 90; // ~3 s at 30 fps
 constexpr int kMaximumResetsWithoutPicture = 3;
 
 // libSceVideodec2 returns NV12 (format 0) for the profiles Luna negotiates.
@@ -317,10 +318,10 @@ class Ps4HardwareDecoder final : public VideoDecoder
     void Open()
     {
         // 720p and 1080p both fit; a title that negotiates 1080p is decoded
-        // without a re-create, and the preset list below covers the profiles an
-        // Amazon Luna H.264 answer can carry (High, then Baseline).
+        // without a re-create, and the preset table (stream/H264PresetTable.hpp)
+        // backs every profile a Luna answer can carry: High, Main, then
+        // Constrained Baseline, each at the level the offer advertises.
         constexpr std::int32_t kMaximumWidth = 1920;
-        constexpr std::int32_t kMaximumHeight = 1088;
 
         Vdec2ComputeMemory compute_memory{};
         compute_memory.thisSize = sizeof(compute_memory);
@@ -346,30 +347,20 @@ class Ps4HardwareDecoder final : public VideoDecoder
         }
         if (!compute_queue_) throw std::runtime_error("videodec2 compute queue allocation failed");
 
-        struct Preset
-        {
-            std::uint32_t profile;
-            std::uint32_t level;
-            std::int32_t height;
-        };
-        const Preset presets[] {
-            {100, 42, kMaximumHeight}, // High, level 4.2: what a 1080p answer uses
-            {100, 51, kMaximumHeight}, // High, level 5.1
-            {100, 42, 1080},           // firmware that rejects a 1088 coded height
-            {66, 31, 1080},            // Constrained Baseline, which LunaONE offers first
-        };
-
+        // One table for the decoder and for tests/h264_preset_coverage_test.cpp,
+        // which reads the offers out of BuildLunaOffer and fails if a profile or
+        // level the session can advertise has no preset behind it.
         int last_error = 0;
-        for (const auto& preset : presets)
+        for (const auto& preset : kPs4H264Presets)
         {
             Vdec2DecoderConfig config{};
             config.thisSize = sizeof(config);
             config.resourceType = 1; // standard
             config.codecType = 1;    // H.264 (AVC)
-            config.profile = preset.profile;
-            config.maxLevel = preset.level;
+            config.profile = preset.profile_idc;
+            config.maxLevel = preset.level_idc;
             config.maxFrameWidth = kMaximumWidth;
-            config.maxFrameHeight = preset.height;
+            config.maxFrameHeight = preset.max_height;
             config.maxDpbFrameCount = static_cast<std::int32_t>(kDpbFrames);
             // Two access units in flight: one decodes while the other's picture is
             // handed to the renderer (PSBox measured 1080p decode-bound at depth 1).
@@ -393,8 +384,8 @@ class Ps4HardwareDecoder final : public VideoDecoder
                 ReleaseDecoderMemory();
                 continue;
             }
-            profile_ = preset.profile;
-            level_ = preset.level;
+            profile_ = preset.profile_idc;
+            level_ = preset.level_idc;
             frame_bytes_ = static_cast<std::size_t>(memory.maxFrameBufferSize);
             frame_alignment_ = std::max<std::size_t>(memory.frameBufferAlignment, kDirectAlignment);
             break;
@@ -616,7 +607,9 @@ class Ps4HardwareDecoder final : public VideoDecoder
     std::size_t queued_bytes_{};
     std::uint64_t generation_{};
     bool pending_reset_{};
-    bool needs_idr_{true};
+    // Written by the decode worker and read by Submit: atomic, so a keyframe
+    // gate change cannot be a data race.
+    std::atomic<bool> needs_idr_{true};
     bool stopping_{};
     std::shared_ptr<Frame> latest_;
 
