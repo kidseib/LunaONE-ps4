@@ -34,6 +34,12 @@ add_library(lunaone_peer STATIC
     "${peer_src}/sdp.c" "${peer_src}/socket.c" "${peer_src}/stun.c" "${peer_src}/utils.c")
 target_include_directories(lunaone_peer PUBLIC "${peer_src}")
 target_compile_definitions(lunaone_peer PRIVATE CONFIG_USE_USRSCTP=0 DISABLE_PEER_SIGNALING=1 LOG_LEVEL=LEVEL_WARN)
+# libpeer includes <mbedtls/ssl.h> and calls the DTLS-SRTP API, so it has to
+# compile with the same Mbed TLS user configuration as the library it links.
+# Stating it here keeps the flags independent of how the mbedtls targets were
+# created; without it the SRTP types disappear and the file does not compile.
+target_compile_definitions(lunaone_peer PUBLIC MBEDTLS_USER_CONFIG_FILE="lunacore_dtls_config.h")
+target_include_directories(lunaone_peer PUBLIC "${PROJECT_SOURCE_DIR}/third_party/streaming")
 target_link_libraries(lunaone_peer PRIVATE mbedtls mbedx509 mbedcrypto srtp2)
 
 if(WIN32)

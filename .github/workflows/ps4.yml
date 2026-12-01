@@ -74,11 +74,15 @@ jobs:
       - name: Report a cross-compile failure
         if: failure() && steps.compile.outcome == 'failure'
         run: |
-          body="$(grep -m 10 -E 'error:' build/ci/compile.log | tr '\n' '|' | cut -c1-1400)"
+          body="$(grep -m 10 -E 'error:' build/ci/compile.log | tr '\n' '|' | cut -c1-1200)"
           if [ -z "$body" ]; then
-            body="$(tail -c 1400 build/ci/compile.log | tr '\n' '|')"
+            body="$(tail -c 1200 build/ci/compile.log | tr '\n' '|')"
           fi
           echo "::error title=Cross-compile failed::${body}"
+          cmd="$(ninja -C build/ci/ps4 -t commands \
+            CMakeFiles/lunaone_peer.dir/third_party/libpeer/src/dtls_srtp.c.o \
+            2>/dev/null | tail -1 | cut -c1-900)"
+          echo "::warning title=libpeer compile command::${cmd}"
       - name: Package, validate and checksum
         id: package
         run: |
@@ -87,9 +91,9 @@ jobs:
       - name: Report a packaging failure
         if: failure() && steps.package.outcome == 'failure'
         run: |
-          body="$(grep -m 10 -E 'error|Error|FAIL' build/ci/package.log | tr '\n' '|' | cut -c1-1400)"
+          body="$(grep -m 10 -E 'error|Error|FAIL' build/ci/package.log | tr '\n' '|' | cut -c1-1200)"
           if [ -z "$body" ]; then
-            body="$(tail -c 1400 build/ci/package.log | tr '\n' '|')"
+            body="$(tail -c 1200 build/ci/package.log | tr '\n' '|')"
           fi
           echo "::error title=Packaging failed::${body}"
       - name: Read build label
