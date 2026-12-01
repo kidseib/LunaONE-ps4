@@ -4,6 +4,7 @@
 #include "core/runtime_journal.hpp"
 #include "stream/VideoDecoder.hpp"
 
+#include <exception>
 #include <functional>
 #include <memory>
 #include <span>
@@ -15,10 +16,13 @@ namespace lunanx::video
 // Runs a stream on |hardware| until it reports a failure, then finishes it on a
 // decoder built by |make_software| - once, never back. The swap happens inside
 // Submit/TakeFrame, so playback keeps one object and Backend() always names what
-// is decoding now. Frames already handed out own their pixels, so releasing the
-// hardware decoder cannot leave a dangling buffer; the software decoder starts
-// with needs_idr set, so Submit() reports false until a keyframe arrives and the
-// session asks Luna for one.
+// is decoding now.
+//
+// The switch cannot fail the stream: the software decoder is constructed before
+// the hardware one is released, and if its construction throws the object stays
+// in a defined "nothing can decode" state (Submit false, TakeFrame null,
+// Backend "none") instead of dereferencing a null backend. Submit returning
+// false makes the session ask Luna for a keyframe.
 class AdaptiveVideoDecoder final : public VideoDecoder
 {
   public:
@@ -26,41 +30,91 @@ class AdaptiveVideoDecoder final : public VideoDecoder
                          std::function<std::unique_ptr<VideoDecoder>()> make_software)
         : hardware_(std::move(hardware)), make_software_(std::move(make_software))
     {
-        if (!hardware_) software_ = make_software_();
+        if (!hardware_) StartSoftware();
     }
 
     bool Submit(std::span<const std::uint8_t> bytes) override
     {
-        SwitchIfNeeded();
-        return Active().Submit(bytes);
+        if (unavailable_) return false;
+        if (hardware_ && hardware_->FailureReason()) SwitchIfNeeded();
+        VideoDecoder* active = hardware_ ? hardware_.get() : software_.get();
+        if (!active) return false;
+        return active->Submit(bytes);
     }
 
     std::shared_ptr<Frame> TakeFrame() override
     {
-        SwitchIfNeeded();
-        return Active().TakeFrame();
+        // The last picture the hardware produced is delivered before the switch
+        // releases it: the stream is already fragile at this moment, and dropping
+        // a finished frame would stutter for no reason.
+        std::shared_ptr<Frame> pending;
+        if (hardware_) pending = hardware_->TakeFrame();
+        if (hardware_ && hardware_->FailureReason()) SwitchIfNeeded();
+        if (pending) return pending;
+        return software_ ? software_->TakeFrame() : nullptr;
     }
 
-    const char* Backend() const override { return hardware_ ? "sceVideodec2" : "software"; }
+    const char* Backend() const override
+    {
+        if (hardware_) return "sceVideodec2";
+        return software_ ? "software" : "none";
+    }
 
     // Exposed for tests: true once the stream has moved to the software decoder.
     bool FellBack() const { return !hardware_ && software_ != nullptr; }
+    // True when no backend is available (software construction failed).
+    bool Unavailable() const { return unavailable_; }
 
   private:
-    VideoDecoder& Active() { return hardware_ ? static_cast<VideoDecoder&>(*hardware_) : *software_; }
+    void StartSoftware()
+    {
+        try
+        {
+            software_ = make_software_();
+        }
+        catch (const std::exception& failure)
+        {
+            unavailable_ = true;
+            LogRuntimeEvent("video", "decoder_unavailable", std::string("backend=none reason=") + failure.what());
+            return;
+        }
+        LogRuntimeEvent("video", "decoder_selected", std::string("backend=") + Backend());
+    }
 
     void SwitchIfNeeded()
     {
         if (!hardware_) return;
         const char* reason = hardware_->FailureReason();
         if (!reason) return;
+
         LogRuntimeEvent("video", "decoder_switch", std::string("from=sceVideodec2 to=software reason=") + reason);
+        // Build first, release second: a throw here must not leave the object with
+        // no decoder at all while the hardware buffers are already gone.
+        std::unique_ptr<VideoDecoder> software;
+        std::string failure;
+        try
+        {
+            software = make_software_();
+        }
+        catch (const std::exception& error)
+        {
+            failure = error.what();
+        }
         hardware_.reset();
-        software_ = make_software_();
+        if (!software)
+        {
+            unavailable_ = true;
+            LogRuntimeEvent("video", "decoder_switch_failed",
+                            "backend=none after=sceVideodec2 reason=" + failure);
+            return;
+        }
+        software_ = std::move(software);
+        LogRuntimeEvent("video", "decoder_selected", "backend=software");
     }
 
     std::unique_ptr<VideoDecoder> hardware_;
     std::function<std::unique_ptr<VideoDecoder>()> make_software_;
     std::unique_ptr<VideoDecoder> software_;
+    bool unavailable_{};
 };
 } // namespace lunanx::video

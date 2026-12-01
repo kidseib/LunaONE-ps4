@@ -3,13 +3,15 @@
 // Proves the runtime rule this pass exists for: a hardware decoder that opens
 // and then stops producing pictures must move the live stream to the software
 // decoder exactly once, keep decoding the units that arrive, and report the
-// backend that is actually working. Uses fakes, so it runs on the host build.
+// backend that is actually working. A second scenario proves that a throwing
+// software factory cannot crash the stream. Uses fakes, so it runs on the host.
 #include "stream/AdaptiveVideoDecoder.hpp"
 
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 namespace
@@ -112,6 +114,29 @@ int main()
     assert(std::string(decoder.Backend()) == "software");
     assert(counters->hardware_submits == 2);
     assert(counters->switches == 1);
+
+    // A factory that throws must not crash the stream and must not pretend a
+    // backend exists: no hardware, no software, and every call answers safely.
+    {
+        struct NeverUsed final : lunanx::video::VideoDecoder
+        {
+            bool Submit(std::span<const std::uint8_t>) override { return true; }
+            std::shared_ptr<lunanx::video::Frame> TakeFrame() override { return {}; }
+            const char* Backend() const override { return "sceVideodec2"; }
+            const char* FailureReason() const override { return "decode_errors=3"; }
+        };
+        lunanx::video::AdaptiveVideoDecoder broken(
+            std::make_unique<NeverUsed>(), []() -> std::unique_ptr<lunanx::video::VideoDecoder> {
+                throw std::runtime_error("H.264 decoder unavailable.");
+            });
+
+        broken.Submit(unit);
+        assert(std::string(broken.Backend()) == "none");
+        assert(broken.Unavailable());
+        assert(!broken.Submit(unit));
+        assert(!broken.TakeFrame());
+        assert(std::string(broken.Backend()) == "none");
+    }
 
     std::printf("decoder_fallback: hardware -> software switch verified\n");
     return 0;
