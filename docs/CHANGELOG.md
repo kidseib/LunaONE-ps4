@@ -5,13 +5,12 @@ console is not "working"; it is "builds and validates".
 
 ## alpha.7 — runtime diagnostics
 
-Package `LunaONE-PS4-alpha.7.pkg` (built by CI from `ps4-port`), checksum next to
-it in the release as `LunaONE-PS4-alpha.7.pkg.sha256`. The locally built package
-for this source hashes to
-`313c59ad661424c45bb8d5c83fd222c7b36589aca4433f7cc7cec5c6ee4cd2f9` for the final
-build of this source (earlier builds during the same day had other hashes). The
-CI package is rebuilt from the same sources and the `.sha256` attached to the
-release is the authoritative one.
+Package `LunaONE-PS4-alpha.7.pkg`, built by CI from `ps4-port`, with
+`LunaONE-PS4-alpha.7.pkg.sha256` next to it in the release. That checksum is the
+one to compare: it is generated from the uploaded package and both are also
+committed to `ps4-builds/builds/ps4-alpha.7/`. A local rebuild of the same
+sources is a different file (the packaging embeds a build time), so compare a
+local build against its own `.pkg.sha256`, not against the release's.
 
 ### Fixed
 

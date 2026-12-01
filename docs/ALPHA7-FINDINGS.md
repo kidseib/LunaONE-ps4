@@ -136,7 +136,7 @@ OpenOrbis 0.5.4's musl declares `mode_t` as a 32-bit `unsigned int`, but the
 PS4 kernel is FreeBSD 9 derived and stores a 16-bit `st_mode` in a 120-byte
 `struct stat`. libc's `stat()`/`fstat()` pass the kernel structure through
 unconverted, so with the wide type **every field after `st_mode` is read eight
-bytes late**: `st_size` reads `st_blocks`, `st_uid` reads `st_gid`.
+days late**: `st_size` reads `st_blocks`, `st_uid` reads `st_gid`.
 `Ship of Harkinian`'s PS4 port documents this from hardware (`ZIP_ER_NOZIP` on
 every archive because the seek used the wrong size) and fixes it by narrowing
 `mode_t` before any system header.
@@ -220,7 +220,7 @@ once, at boot.
 | `usb /mnt/usb0: not visible: 0x80020002` | The title's sandbox has no `/mnt`; USB logging is impossible for this install and the fallbacks are the public log and the screen. Alpha 6 printed nothing at all for an invisible root. |
 | `stat /data/lunaone: dir mode=0700 uid=1` | Expected. The same line for `/data/lunaone-public` should say `mode=0755`. |
 | `private dir write+read: ok` | The app can persist the Amazon token; the FTP failure was only cross-process access. |
-| `mkdir+rmdir public: mode=0755 rmdir=ok` | Directory creation and removal work on internal storage, independently of `/mnt`. |
+| `mkdir+rmdir public: mkdir=ok mode=0755 rmdir=ok` | Directory creation and removal work on internal storage, independently of `/mnt`. A non-zero `mkdir=` here is printed even when the path already exists, so a refusal never reads as success. |
 | `dns api.amazon.com: <ip> <ms>` | DNS works. `code=-3` is EAI_AGAIN (resolver timeout). |
 | `tcp api.amazon.com:443: curl=0 ms=...` | The socket path works. `curl=7` is connection refused/unreachable. |
 | `http www.amazon.com: curl=0 status=301` | Plain HTTP works end to end. |
