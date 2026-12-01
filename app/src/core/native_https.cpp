@@ -681,6 +681,10 @@ NativeHttpResult NativeHttpRequest(
     std::string current_url = url;
     std::string current_method = method;
     std::string current_body = body;
+    // Authorization and Cookie are dropped when a redirect changes host, so a
+    // request the caller aimed at api.amazon.com cannot carry its credentials
+    // to whatever host the response names.
+    std::vector<std::string> current_headers = headers;
 
     for (int hop = 0; hop <= kMaximumRedirects; ++hop)
     {
@@ -704,7 +708,7 @@ NativeHttpResult NativeHttpRequest(
 
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
         std::string request = BuildRequest(current_method, parsed, user_agent,
-                                           headers, current_body);
+                                           current_headers, current_body);
 
         std::string raw;
         bool sent = false;
@@ -821,6 +825,32 @@ NativeHttpResult NativeHttpRequest(
             const std::string next = ResolveRedirect(parsed, location);
             if (!next.empty())
             {
+                ParsedUrl target;
+                if (!ParseUrl(next, &target))
+                {
+                    result.error = "url:redirect";
+                    break;
+                }
+                // A verified https request never continues in cleartext.
+                if (parsed.tls && !target.tls)
+                {
+                    result.error = "redirect:downgrade";
+                    break;
+                }
+                if (Lower(target.host) != Lower(parsed.host))
+                {
+                    std::vector<std::string> kept;
+                    kept.reserve(current_headers.size());
+                    for (const auto& header : current_headers)
+                    {
+                        const std::string lower = Lower(header);
+                        if (lower.rfind("authorization:", 0) == 0 ||
+                            lower.rfind("cookie:", 0) == 0)
+                            continue;
+                        kept.push_back(header);
+                    }
+                    current_headers.swap(kept);
+                }
                 current_url = next;
                 if (status == 303)
                 {
