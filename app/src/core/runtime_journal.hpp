@@ -1,45 +1,50 @@
-// SPDX-License-Identifier: GPL-3.0-only
+// LunaNX-Origin: KazaR-RooT | urn:uuid:57e9877e-564c-4275-ae2a-a70f276bfbed | unit=4c8bbe9a37eda03ea53d
+// Project origin: https://github.com/kazar-root/LunaNX (third-party notices remain applicable).
+
 #pragma once
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace lunanx
 {
 
-// A journal record must never carry a token, a cookie, a signed URL query or a
-// response body. Callers pass a sanitised URL and short status text only.
-std::string SanitizeRuntimeUrl(const std::string& url);
-
-// Appends |event| to the current launch log and, once initialised, to the USB
-// mirror. Safe to call before initialisation and from any thread.
+void InitializeRuntimeJournal(const std::string& app_version);
+void ShutdownRuntimeJournal();
 void LogRuntimeEvent(
-    const std::string& area,
+    const std::string& category,
     const std::string& event,
     const std::string& detail = {});
 
-// Pairs begin/end lines so a request that never returns is visible as an
-// unmatched operation rather than a silent gap.
-uint64_t BeginRuntimeOperation(
-    const std::string& area,
-    const std::string& name,
+std::uint64_t BeginRuntimeOperation(
+    const std::string& category,
+    const std::string& operation,
     const std::string& detail = {});
 void EndRuntimeOperation(
-    uint64_t id,
-    const std::string& area,
-    const std::string& name,
-    const std::string& outcome,
+    std::uint64_t operation_id,
+    const std::string& category,
+    const std::string& operation,
+    const std::string& result,
     const std::string& detail = {});
 
-// Opens <root>/LunaONE/live.log (or the first root that accepts writes) and
-// copies the previous launch to previous.log. |mirror_directory| reports the
-// directory that was used, empty when no removable media was writable.
-void InitializeRuntimeJournal(const std::string& root_directory);
-bool RuntimeJournalMirrored();
-std::string RuntimeJournalMirrorDirectory();
+std::string SanitizeRuntimeUrl(const std::string& url);
+const std::string& RuntimeJournalPath();
 
-// Flushes and closes the journal. Called on a clean exit only; a crash leaves
-// whatever was already synced.
-void ShutdownRuntimeJournal();
+// Copies the journal to a removable stick while the app runs, so a PS4 that
+// fails before its private log can be collected still leaves evidence. Roots
+// are tried in order (/mnt/usb0, /mnt/usb1...). Every failure is silent: the
+// private journal keeps working and the call returns false.
+bool EnableRuntimeLogMirror(
+    const std::vector<std::string>& roots,
+    const std::string& file_name,
+    std::string* detail = nullptr);
+
+// Re-probes the configured roots (a stick inserted after a failure), then
+// copies the private log and its rotated predecessor onto it.
+bool SaveRuntimeJournalToMirror(std::string* detail = nullptr);
+
+bool RuntimeLogMirrorActive();
+std::string RuntimeLogMirrorPath();
 
 } // namespace lunanx
