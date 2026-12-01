@@ -20,13 +20,32 @@ cmake -S . -B build/ps4 -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
   "-DLUNAONE_PS4_DEPENDENCIES=$PWD/build/ps4-https/stage;$PWD/build/ps4-video/stage"
 cmake --build build/ps4 --target lunaone_ps4
-curl --fail --location https://curl.se/ca/cacert.pem --output build/ps4/cacert.pem
+app/ps4/fetch-ca-bundle.sh build/ps4/cacert.pem
 app/ps4/package.sh build/ps4/lunaone_ps4 build/ps4/cacert.pem build/ps4
 ```
 
-The output is `build/ps4/LunaONE-PS4-alpha.5.pkg`. The build script records the exact source versions and SHA-256 hashes of [curl](https://curl.se/download/curl-8.23.0.tar.xz), [FFmpeg](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz), and the vendored TLS dependencies. FFmpeg is built with its default LGPL licensing. The 8×8 bitmap font is public-domain [font8x8](https://github.com/dhepper/font8x8).
+`-DLUNAONE_PS4_VERSION` (default `alpha.6`) sets the build label once: it is compiled into the app, written to `build/ps4/lunaone-version.txt`, and read by `package.sh` for the SFO version and the package name. The output is `build/ps4/LunaONE-PS4-alpha.6.pkg`.
+
+For a fully pinned build (toolchain, LLVM, dependencies, CA bundle, package and
+validation in one step), run `app/ps4/ci-build.sh build/ci`. It downloads the
+OpenOrbis toolchain and LLVM 18.1.8 by URL with a recorded SHA-256, builds the
+HTTPS and video dependencies, packages, runs `PkgTool.Core pkg_validate` and
+writes the `.sha256`. On a host that only has OpenSSL 3, point
+`LUNAONE_LIBSSL11_DIR` at a directory holding `libssl.so.1.1` and
+`libcrypto.so.1.1`; the script sets the runtime variables `PkgTool.Core` needs.
+`.github/workflows/ps4.yml` runs the same script on every push to `ps4-port`
+(the stages also run on their own: `app/ps4/ci-build.sh tools|deps|build|package
+build/ci`), then publishes a GitHub Release `ps4-alpha.N` and commits the
+package and its checksum to `ps4-builds/builds/ps4-alpha.N/`. The release for
+the current source is
+[ps4-alpha.6](https://github.com/kidseib/LunaONE-ps4/releases/tag/ps4-alpha.6). The build script records the exact source versions and SHA-256 hashes of [curl](https://curl.se/download/curl-8.23.0.tar.xz), [FFmpeg](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz), and the vendored TLS dependencies. FFmpeg is built with its default LGPL licensing. The 8×8 bitmap font is public-domain [font8x8](https://github.com/dhepper/font8x8).
 
 ## Console validation
+
+The single-session checklist that matches this package is
+[`docs/CONSOLE-CHECKLIST.md`](../../docs/CONSOLE-CHECKLIST.md): install, USB
+mirror, boot diagnostics, sign-in, catalog, stream and the error screens, each
+with the log line that proves it.
 
 If the package opens, check that it displays an Amazon activation code, lists games after activation, and shows live video and plays audio when a game starts. Verify that DualShock 4 input reaches the game and that the return chord ends the stream. These checks require a PS4 and a Luna account with a playable game.
 
@@ -38,6 +57,20 @@ After reproducing an issue, open a PS4 homebrew file manager and copy
 and rotated at 512 KiB. The log records stage names, transport codes and media
 counters. Share only these two log files. A failure before the private storage
 folder opens can be reported using the on-screen error.
+
+Alpha 6 writes the same lines to a USB stick while the app runs, so the log can
+be collected without a file manager and survives a crash. At startup it probes
+`/mnt/usb0`, `/mnt/usb1` and `/mnt/usb2`, creates `LunaONE/` on the first stick
+it can write, and appends every journal line to
+`LunaONE/ps4-runtime.log` with `fsync`. It also copies the private log and its
+rotated predecessor as `LunaONE/ps4-runtime.device.log` and
+`LunaONE/ps4-runtime.previous.log`, and writes `LunaONE/README.txt` describing
+the files. A missing or full stick at startup is logged as `usb_log_unavailable`
+and never interrupts startup; a stick removed while the app runs stops the
+copy silently and the private log continues. On an error screen, Square retries the USB copy
+after the stick is inserted and shows the path it wrote. The files contain
+stage names, transport codes and memory counters; they contain no tokens,
+request bodies, cookie values or raw protocol data and are safe to share.
 
 ## Alpha 5 verification status
 
@@ -55,3 +88,38 @@ folder opens can be reported using the on-screen error.
   second launch, and recovery from a temporary network disconnect. The quality
   ceiling should be revisited after obtaining frame and packet counters
   from a physical PS4.
+
+## Alpha 6 verification status
+
+- Alpha 5 reached the country picker and failed the first HTTPS request with
+  `HTTP POST failed for https://api.amazon.com/auth/create/codepair: Out of`.
+  That string is `curl_easy_strerror(CURLE_OUT_OF_MEMORY)` (code 27): libcurl
+  could not allocate memory on the console before any response existed. It is
+  not a certificate, DNS, TLS, timeout or Amazon rejection.
+- Alpha 6 is a diagnostics build. It adds no feature, no performance work and
+  no changes to streaming, playback, decoding, video/audio output or
+  controller code.
+- The single test is one sign-in attempt after choosing the country. The log
+  now lands on the USB stick, so no file manager is needed.
+- Before the request, the journal records the build label, console firmware,
+  local IP, direct memory size, TLS record sizes, curl version and TLS
+  backend, the CA bundle path and size, the return code of each TLS-related
+  `curl_easy_setopt`, a memory report with 1/4/16/64 MB allocation probes, and
+  libcurl's informational trace lines (text only; no headers or bodies).
+- Two memory reductions ship in this build: the package CA bundle is reduced
+  from curl.se's full bundle to the seven Amazon and DigiCert roots the Luna
+  endpoints chain to, and Mbed TLS sends 4 KiB TLS records instead of 16 KiB.
+  The receive buffer stays at the 16 KiB default: Amazon sends records larger
+  than 4 KiB (www.amazon.com answers with a 7.6 KB record, and a 4 KiB receive
+  buffer fails with `-0x7200 invalid SSL record`). `tls_config_check` keeps it
+  that way.
+- Error screens wrap at the 71-column limit and page with Cross instead of
+  clipping, show the build label, and offer Square to save the log to USB.
+- The country picker shows each country in its own language, transliterated to
+  ASCII, with the Amazon store it signs in to ("United States (amazon.com)").
+- Console behaviour is unverified until a log from a physical PS4 says so.
+  The line to read first is `event=https_request_failed curl=27 ...`; the
+  matching `operation=http` end line carries `curl_code`, `backend_error` and
+  `primary_ip`. `event=application_error` only repeats the short message that
+  was on screen. Read `event=memory_probe` and `event=curl_text` just before
+  that failure.

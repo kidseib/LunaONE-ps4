@@ -6,6 +6,12 @@ binary and package were built and validated. Alpha 6 is a diagnostics milestone.
 
 Current build: **alpha.6** (`LUNAONE_PS4_VERSION`), package `LunaONE-PS4-alpha.6.pkg`.
 
+The `ps4-port` branch builds itself: every push runs the host suite and the
+staged cross-build (`tools`, `deps`, `build`, `package`), and a green run
+publishes the release `ps4-alpha.6` with the package and its checksum and
+commits both to `ps4-builds`. The console checklist that goes with a package is
+`docs/CONSOLE-CHECKLIST.md`.
+
 | Subsystem | Status | Evidence / next action |
 | --- | --- | --- |
 | Boot, video out, 8×8 UI | physically verified (alpha 5) | 720p framebuffer and text render on hardware |
@@ -15,7 +21,7 @@ Current build: **alpha.6** (`LUNAONE_PS4_VERSION`), package `LunaONE-PS4-alpha.6
 | Entropy / `psa_crypto_init` | physically verified (alpha 5) | alpha 4 added the random-module budget workaround |
 | HTTPS sign-in (`api.amazon.com`) | **fails on hardware** (alpha 5) | first request returns curl 27 (out of memory); alpha 6 instruments it |
 | USB diagnostics mirror | host-tested | `tests/log_mirror_test.cpp`: writes, fsync path, read-only root, late insertion, README |
-| Error screens / paging | host-tested (text only) | wrapping at 71 columns, body sized so the footer survives 15 lines; no console screenshot yet |
+| Error screens / paging | host-tested (text only) | wrapping at 71 columns, 15 lines fit 720 px; needs one console screenshot |
 | CA bundle trimming | host-tested | 8,622 B / 7 roots; chains verified for 10 Amazon endpoints; `ca_bundle_check` test |
 | TLS record sizing | host-tested | outgoing 4 KiB only; incoming stays 16 KiB after measuring `-0x7200` on www.amazon.com |
 | Firmware/IP/heap diagnostics | cross-compiled | `boot_env`, `heap_report`, `memory_probe`, `curl_env` lines |
@@ -30,8 +36,8 @@ Current build: **alpha.6** (`LUNAONE_PS4_VERSION`), package `LunaONE-PS4-alpha.6
 | Catalog UI (library, search) | not implemented on PS4 | upstream has `library_scene`, PS4 uses a simple list |
 | Settings/UI language | not implemented on PS4 | fixed English, `SetUiLanguage("en")` |
 | Update check / self-update | not implemented on PS4 | upstream has `update_check`; PS4 packages are manual |
-| Reproducible build + CI | implemented (host tests green in CI) | `app/ps4/ci-build.sh`, `.github/workflows/ps4.yml`, pinned toolchain/LLVM/CA |
-| Release publication | automated (PS4 job must run first) | workflow publishes `ps4-<label>` and commits the package to `ps4-builds` |
+| Reproducible build + CI | implemented (host tests and cross-build green in CI) | `app/ps4/ci-build.sh` stages (`tools`, `deps`, `build`, `package`), `.github/workflows/ps4.yml`, pinned toolchain/LLVM/CA |
+| Release publication | automated (alpha.6 published) | workflow publishes the release `ps4-<label>` with `.pkg` and `.sha256`, and commits both to `ps4-builds/builds/ps4-<label>/` |
 
 ## References studied
 
