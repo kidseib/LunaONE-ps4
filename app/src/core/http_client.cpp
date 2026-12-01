@@ -7,6 +7,10 @@ LUNANX_SOURCE_ORIGIN(u48d4781612355cd4f4c6, "48d4781612355cd4f4c6")
 
 #include "runtime_journal.hpp"
 
+#ifdef __ORBIS__
+#include "core/native_https.hpp"
+#endif
+
 #include <curl/curl.h>
 
 #include <array>
@@ -301,6 +305,43 @@ HttpResponse HttpClient::Request(
             LogRuntimeEvent("http", "artwork_error", detail.str());
         else
             LogRuntimeEvent("http", "session_poll_error", detail.str());
+#ifdef __ORBIS__
+        // Alpha 7's console run showed every curl transfer failing with code
+        // 27 in zero milliseconds, before any socket activity, while the heap,
+        // DNS and the TLS primitives all worked. In curl 8.23.0 that code is
+        // also what `curl_easy_perform` returns when its implicit multi handle
+        // cannot be created, and multi creation fails on the wakeup pipe. No
+        // public curl option avoids that handle, so the request is retried on
+        // this application's own socket + Mbed TLS transport (certificate and
+        // host verification are required there too).
+        if (NativeHttpsAvailable())
+        {
+            const auto native = NativeHttpRequest(
+                method, url, user_agent, headers, body, timeout_seconds);
+            LogRuntimeEvent(
+                "ps4", "https_curl_failed_native_used",
+                "curl=" + std::to_string(static_cast<int>(result)) +
+                    " transport_ok=" + (native.ok ? "1" : "0") +
+                    " status=" + std::to_string(native.status) +
+                    " tls=" + std::to_string(native.verify) +
+                    " ms=" + std::to_string(native.elapsed_ms) +
+                    (native.error.empty() ? "" : " error=" + native.error));
+            if (native.ok)
+            {
+                if (journal_request)
+                    EndRuntimeOperation(
+                        operation_id, "http", method, "ok",
+                        "transport=native" +
+                            " url=" + safe_url +
+                            " status=" + std::to_string(native.status) +
+                            " bytes=" + std::to_string(native.bytes) +
+                            " tls=" + std::to_string(native.verify) +
+                            " elapsed_ms=" + std::to_string(native.elapsed_ms));
+                return HttpResponse{
+                    static_cast<long>(native.status), std::move(native.body), {}};
+            }
+        }
+#endif
         throw std::runtime_error(
             "HTTP " + method + " failed for " + safe_url + ": " +
             curl_easy_strerror(result));
