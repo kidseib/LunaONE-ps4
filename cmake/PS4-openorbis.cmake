@@ -82,3 +82,23 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+
+# The PS4 executable is created later in CMakeLists.txt. Deferred until the
+# top-level directory has finished, this adds the media sources and, when the
+# SDK ships it, links libSceVideodec2 so the hardware H.264 decoder is compiled
+# in. Without the library the same source builds the software-only path.
+function(_lunaone_ps4_media_sources)
+    if(NOT TARGET lunaone_ps4)
+        return()
+    endif()
+    set(_ps4_app "${CMAKE_CURRENT_LIST_DIR}/../app/src/stream")
+    target_sources(lunaone_ps4 PRIVATE "${_ps4_app}/VideoDecoder.cpp" "${_ps4_app}/Ps4VideoDecoder.cpp")
+    find_library(LUNAONE_PS4_VIDEODEC2 NAMES SceVideodec2)
+    if(LUNAONE_PS4_VIDEODEC2)
+        target_compile_definitions(lunaone_ps4 PRIVATE LUNAONE_PS4_VIDEODEC2=1)
+        target_link_libraries(lunaone_ps4 PRIVATE "${LUNAONE_PS4_VIDEODEC2}")
+    else()
+        message(STATUS "PS4: libSceVideodec2 not found; hardware H.264 decoder disabled")
+    endif()
+endfunction()
+cmake_language(DEFER CALL _lunaone_ps4_media_sources)
