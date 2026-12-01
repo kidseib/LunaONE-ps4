@@ -229,6 +229,14 @@ int ConnectTcp(const ParsedUrl& url, long long milliseconds, std::string* ip,
                             text, sizeof(text)))
                 *ip = text;
         }
+#ifdef SO_NOSIGPIPE
+        // A write to a socket the peer already closed raises SIGPIPE, whose
+        // default action ends the process. GMCA's PS4 notes record exactly
+        // that crash; FreeBSD, and therefore Orbis, has this option.
+        int no_sigpipe = 1;
+        (void)::setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe,
+                           sizeof(no_sigpipe));
+#endif
         const int flags = ::fcntl(descriptor, F_GETFL, 0);
         if (flags >= 0)
             ::fcntl(descriptor, F_SETFL, flags | O_NONBLOCK);
@@ -279,8 +287,13 @@ bool SendAll(int descriptor, const std::string& data,
     std::size_t offset = 0;
     while (offset < data.size())
     {
+#ifdef MSG_NOSIGNAL
+        const auto written = ::send(descriptor, data.data() + offset,
+                                   data.size() - offset, MSG_NOSIGNAL);
+#else
         const auto written =
             ::send(descriptor, data.data() + offset, data.size() - offset, 0);
+#endif
         if (written > 0)
         {
             offset += static_cast<std::size_t>(written);
@@ -534,7 +547,11 @@ struct TlsSession
     static int Send(void* context, const unsigned char* data, std::size_t size)
     {
         const int descriptor = *static_cast<int*>(context);
+#ifdef MSG_NOSIGNAL
+        const auto written = ::send(descriptor, data, size, MSG_NOSIGNAL);
+#else
         const auto written = ::send(descriptor, data, size, 0);
+#endif
         if (written >= 0)
             return static_cast<int>(written);
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
