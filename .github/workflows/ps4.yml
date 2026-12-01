@@ -1,100 +1,94 @@
-# SPDX-License-Identifier: GPL-3.0-only
-name: PS4 build
+name: PS4
 
 on:
   push:
-    branches: [main, ps4-port]
-    paths:
-      - 'app/**'
-      - 'cmake/**'
-      - 'third_party/**'
-      - 'tests/**'
-      - 'CMakeLists.txt'
-      - '.github/workflows/ps4.yml'
+    branches: [ps4-port]
   workflow_dispatch:
-    inputs:
-      publish:
-        description: 'Publish the release and the ps4-builds package'
-        type: boolean
-        default: false
 
 permissions:
   contents: write
 
+concurrency:
+  group: ps4-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   host-tests:
-    name: Host tests
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install build tools
+      - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ libcurl4-openssl-dev
       - name: Configure
-        run: cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+        run: >
+          cmake -S . -B build/host -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DLUNACORE_BUILD_LINUX_APP=OFF
+          -DBUILD_TESTING=ON
       - name: Build
         run: cmake --build build/host -j"$(nproc)"
       - name: Test
         run: ctest --test-dir build/host --output-on-failure
 
   ps4:
-    name: PS4 package
     needs: host-tests
     runs-on: ubuntu-20.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install host packages
+      - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build imagemagick libssl1.1 libtinfo5 xz-utils
-      - name: Build, package and validate
-        run: bash app/ps4/ci-build.sh
-      - name: Read the build label
-        id: label
-        run: |
-          pkg=$(basename "$(ls build/ci/dist/LunaONE-PS4-*.pkg | head -n1)")
-          label=${pkg#LunaONE-PS4-}
-          label=${label%.pkg}
-          echo "label=$label" >> "$GITHUB_OUTPUT"
-          echo "pkg_name=$pkg" >> "$GITHUB_OUTPUT"
-      - name: Upload the package
-        uses: actions/upload-artifact@v4
+          sudo apt-get install -y --no-install-recommends \
+            build-essential python3-pip ninja-build curl xz-utils bzip2 \
+            ca-certificates imagemagick libssl1.1
+          python3 -m pip install --upgrade "cmake==3.31.6" "ninja==1.11.1.4"
+      - name: Cross-compile, package, validate
+        run: app/ps4/ci-build.sh build/ci
+      - name: Read build label
+        id: version
+        run: echo "label=$(tr -d '[:space:]' < build/ci/ps4/lunaone-version.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
         with:
-          name: LunaONE-PS4-${{ steps.label.outputs.label }}
-          path: |
+          name: LunaONE-PS4-${{ steps.version.outputs.label }}
+          path: build/ci/dist/*
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ps4-${{ steps.version.outputs.label }}
+          name: LunaONE PS4 ${{ steps.version.outputs.label }}
+          draft: false
+          prerelease: false
+          make_latest: false
+          body: |
+            Automated build of `${{ github.sha }}`.
+
+            Host tests: see the `host-tests` job. The package below was
+            cross-compiled with the pinned OpenOrbis toolchain, validated with
+            PkgTool and checksummed; console behaviour is unverified until a
+            log from a physical PS4 says so.
+          files: |
             build/ci/dist/*.pkg
             build/ci/dist/*.sha256
-            build/ci/dist/pkg_validate.txt
-          if-no-files-found: error
-      - name: Publish the release
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
+      - name: Store package in ps4-builds
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LABEL: ${{ steps.version.outputs.label }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          tag="ps4-${{ steps.label.outputs.label }}"
-          notes="Cross-compiled by .github/workflows/ps4.yml from ${{ github.sha }}.\n\nSee docs/ROADMAP.md for what is host-tested, cross-compiled and physically verified."
-          gh release create "$tag" \
-            "build/ci/dist/${{ steps.label.outputs.pkg_name}}" \
-            "build/ci/dist/${{ steps.label.outputs.pkg_name }}.sha256" \
-            --title "LunaONE PS4 ${{ steps.label.outputs.label }}" \
-            --notes "$notes" || gh release upload "$tag" \
-            "build/ci/dist/${{ steps.label.outputs.pkg_name}}" \
-            "build/ci/dist/${{ steps.label.outputs.pkg_name }}.sha256" --clobber
-      - name: Commit the package to ps4-builds
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          label="${{ steps.label.outputs.label }}"
+          set -euo pipefail
+          git config --global user.name "LunaONE CI"
+          git config --global user.email "ci@users.noreply.github.com"
           git clone --depth 1 --branch ps4-builds \
-            "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}.git" builds
-          mkdir -p "builds/builds/ps4-$label"
-          cp build/ci/dist/*.pkg build/ci/dist/*.sha256 build/ci/dist/pkg_validate.txt \
-            "builds/builds/ps4-$label/"
+            "https://x-access-token:${TOKEN}@github.com/${REPOSITORY}.git" builds
+          mkdir -p "builds/builds/ps4-${LABEL}"
+          cp build/ci/dist/* "builds/builds/ps4-${LABEL}/"
           cd builds
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "builds/ps4-$label"
-          git commit -m "Add ps4-$label"
-          git push origin ps4-builds
+          git add "builds/ps4-${LABEL}"
+          if git diff --cached --quiet; then
+            echo "ps4-builds already has ${LABEL}"
+          else
+            git commit -m "Publish ${LABEL}"
+            git push
+          fi
