@@ -13,6 +13,37 @@ if(NOT EXISTS "${OO_PS4_TOOLCHAIN}/link.x" OR
     message(FATAL_ERROR "Set OO_PS4_TOOLCHAIN to the OpenOrbis SDK directory")
 endif()
 
+# OpenOrbis 0.5.4 declares the pthread attribute types with a 32-bit
+# `unsigned __attr`, while libkernel hands them pointer-sized opaque state.
+# A four-byte mutex or condition attribute therefore overlaps whatever follows
+# it in the caller's frame. The same class of bug as the 32-bit mode_t in
+# struct stat (see app/ps4/ps4_abi.h), and the same correction PSBox applies in
+# its toolchain file (RafaelNGP/psbox-cloud-gaming, GPL-3.0-or-later). The edit
+# is idempotent and only touches declarations that still have the old shape.
+if(EXISTS "${OO_PS4_TOOLCHAIN}/include/bits/alltypes.h")
+    file(READ "${OO_PS4_TOOLCHAIN}/include/bits/alltypes.h" _ps4_alltypes)
+    set(_ps4_abi_types "pthread_mutexattr_t;pthread_condattr_t;pthread_barrierattr_t")
+    set(_ps4_abi_changed FALSE)
+    foreach(_ps4_type IN LISTS _ps4_abi_types)
+        if(_ps4_alltypes MATCHES "unsigned __attr; } ${_ps4_type};")
+            string(REPLACE "typedef struct { unsigned __attr; } ${_ps4_type};"
+                           "typedef struct { void *__attr; } ${_ps4_type};"
+                           _ps4_alltypes "${_ps4_alltypes}")
+            set(_ps4_abi_changed TRUE)
+        endif()
+    endforeach()
+    if(_ps4_alltypes MATCHES "unsigned __attr\\[2\\]; } pthread_rwlockattr_t;")
+        string(REPLACE "typedef struct { unsigned __attr[2]; } pthread_rwlockattr_t;"
+                       "typedef struct { void *__attr; } pthread_rwlockattr_t;"
+                       _ps4_alltypes "${_ps4_alltypes}")
+        set(_ps4_abi_changed TRUE)
+    endif()
+    if(_ps4_abi_changed)
+        file(WRITE "${OO_PS4_TOOLCHAIN}/include/bits/alltypes.h" "${_ps4_alltypes}")
+        message(STATUS "PS4 ABI: corrected pthread attribute types in alltypes.h")
+    endif()
+endif()
+
 if(NOT CMAKE_C_COMPILER)
     find_program(CMAKE_C_COMPILER NAMES clang-18 clang REQUIRED)
 endif()
