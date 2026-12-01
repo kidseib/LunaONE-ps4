@@ -102,7 +102,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: LunaONE-PS4-${{ steps.version.outputs.label }}
-          path: build/ci/dist/*
+          # Only this label's files: a reused work directory keeps older packages,
+          # and an artifact must not carry the previous alpha.
+          path: |
+            build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg
+            build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg.sha256
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -124,8 +128,8 @@ jobs:
             `docs/CONSOLE-CHECKLIST.md` in the source lists the one session
             that verifies this build, with the log line that proves each step.
           files: |
-            build/ci/dist/*.pkg
-            build/ci/dist/*.sha256
+            build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg
+            build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg.sha256
       - name: Store package in ps4-builds
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -138,7 +142,9 @@ jobs:
           git clone --depth 1 --branch ps4-builds \
             "https://x-access-token:${TOKEN}@github.com/${REPOSITORY}.git" builds
           mkdir -p "builds/builds/ps4-${LABEL}"
-          cp build/ci/dist/* "builds/builds/ps4-${LABEL}/"
+          cp "build/ci/dist/LunaONE-PS4-${LABEL}.pkg" \
+             "build/ci/dist/LunaONE-PS4-${LABEL}.pkg.sha256" \
+             "builds/builds/ps4-${LABEL}/"
           cd builds
           git add "builds/ps4-${LABEL}"
           if git diff --cached --quiet; then

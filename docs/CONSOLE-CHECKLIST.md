@@ -87,11 +87,11 @@ title list, not the network.
 
 | # | Do | Expected | Log evidence |
 | - | -- | -------- | ------------ |
-| E1 | Cross on a game | "Launching" screen, then video | session lines, `playback` stage names |
-| E2 | Watch and listen | Video and audio are in sync within a frame | — |
-| E3 | Play with the DualShock 4 | Input reaches the game | — |
-| E4 | L3 + R3 + R1 | Returns to the picker, no crash | — |
-| E5 | Start the same game again | Second session works | — |
+| E1 | Cross on a game | "Launching" screen, then video | `playback_start`, then `first_video_presented` |
+| E2 | Watch and listen | Video and audio are in sync within a frame | `playback_progress` keeps advancing while you watch |
+| E3 | Play with the DualShock 4 | Input reaches the game | `controller_connected` once the pad is attached to the stream |
+| E4 | L3 + R3 + R1 | Returns to the picker, no crash | `stream_exit_requested`, then `playback_stop` |
+| E5 | Start the same game again | Second session works | a second `playback_start` after the first `playback_stop` |
 
 Record, in the report: video present y/n, audio present y/n, input present y/n,
 time to first frame, and whether the picture freezes when the log is being
