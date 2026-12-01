@@ -81,11 +81,10 @@ struct Report
 
     void Emit(std::string line)
     {
-        // The viewer draws at 71 columns from 128 px margins; a longer line is
-        // truncated here so the layout never depends on the viewer.
-        if (line.size() > 71)
-            line.resize(71);
-        result.lines.push_back(line);
+        // Full text on purpose: the decisive fields of a network line (err=, ip=,
+        // errno=) sit at the end, and the viewer wraps what does not fit. An
+        // earlier build truncated here and lost the reason it was measuring.
+        result.lines.push_back(std::move(line));
         if (on_line && *on_line)
             (*on_line)(line);
         // The journal is the only artefact when the screen cannot be read, so
@@ -241,10 +240,11 @@ void CheckProcess(Report& report)
                   Megabytes(static_cast<std::size_t>(sceKernelGetDirectMemorySize())).c_str());
     report.Info("memory pool", buffer);
 
-    // sceSysmoduleIsLoaded returns 0 when the module is loaded, so the old
-    // "< 0" test in main() accepted a missing random module and let TLS start
-    // without entropy. The internal net modules take internal ids and are
-    // checked through their own API below instead.
+    // The OpenOrbis header documents 0 for a loaded module and a negative error
+    // otherwise, so "< 0" caught a negative result; it did not catch a positive
+    // one, and it discarded the code. Treat any non-zero result as failure and
+    // show it. The internal net modules take internal ids and are checked
+    // through their own API below instead.
     const int loaded = sceSysmoduleIsLoaded(ORBIS_SYSMODULE_RANDOM);
     report.Add(loaded == 0, "module random", loaded == 0 ? "loaded" : KernelText(loaded));
 
@@ -338,7 +338,10 @@ void CheckAllocator(Report& report)
 // Filesystem
 // ---------------------------------------------------------------------------
 
-void CheckPath(Report& report, const char* path, bool expect_directory)
+// |required| is false for paths the application does not need (the root and
+// /dev/urandom): a title may run in a namespace where they are absent, and a
+// red FAIL line for them would bury the failures that matter on page one.
+void CheckPath(Report& report, const char* path, bool expect_directory, bool required = true)
 {
     OrbisKernelStat native{};
     int kernel_code = 0;
@@ -347,7 +350,7 @@ void CheckPath(Report& report, const char* path, bool expect_directory)
         // /mnt is not in a sandboxed title's namespace: ENOENT there is a
         // property of the sandbox, not a fault of this application.
         const std::string label = std::string("stat ") + path;
-        if (std::strncmp(path, "/mnt", 4) == 0)
+        if (!required || std::strncmp(path, "/mnt", 4) == 0)
             report.Info(label, "not visible: " + KernelText(kernel_code));
         else
             report.Fail(label, KernelText(kernel_code));
@@ -420,13 +423,13 @@ bool ProbeWrite(Report& report, const std::string& directory, const std::string&
 
 void CheckStorage(Report& report)
 {
-    CheckPath(report, "/", true);
+    CheckPath(report, "/", true, false);
     CheckPath(report, "/app0", true);
     CheckPath(report, "/app0/cacert.pem", false);
     CheckPath(report, "/data", true);
     CheckPath(report, "/data/lunaone", true);
     CheckPath(report, kPublicLogDirectory, true);
-    CheckPath(report, "/dev/urandom", false);
+    CheckPath(report, "/dev/urandom", false, false);
 
     OrbisKernelStat unused{};
     int code = 0;
@@ -458,7 +461,13 @@ void CheckStorage(Report& report)
     {
         OrbisKernelStat info{};
         if (!StatNative(root, &info, &code))
+        {
+            // The console report this build answers had no line at all for the
+            // stick, because alpha 6 skipped invisible roots silently. Say it:
+            // 0x80020002 is ENOENT, i.e. /mnt is not in this title's namespace.
+            report.Info(std::string("usb ") + root, "not visible: " + KernelText(code));
             continue;
+        }
         // The stick is visible: test exactly what the mirror does.
         const std::string directory = std::string(root) + "/LunaONE";
         const int made = sceKernelMkdir(directory.c_str(), 0777);
