@@ -15,6 +15,10 @@ work="${1:-$root/build/ci}"
 mkdir -p -- "$work"
 work="$(cd -- "$work" && pwd)"
 
+# The helper scripts are stored without an executable bit, so make them runnable
+# before this script calls them.
+chmod +x "$root"/app/ps4/*.sh 2>/dev/null || true
+
 toolchain_url="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz"
 toolchain_sha256="3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526"
 llvm_url="https://github.com/llvm/llvm-project/releases/download/llvmorg-18.1.8/clang+llvm-18.1.8-x86_64-linux-gnu-ubuntu-18.04.tar.xz"

@@ -45,7 +45,7 @@ jobs:
             ca-certificates imagemagick libssl1.1
           python3 -m pip install --upgrade "cmake==3.31.6" "ninja==1.11.1.4"
       - name: Cross-compile, package, validate
-        run: app/ps4/ci-build.sh build/ci
+        run: bash app/ps4/ci-build.sh build/ci
       - name: Read build label
         id: version
         run: echo "label=$(tr -d '[:space:]' < build/ci/ps4/lunaone-version.txt)" >> "$GITHUB_OUTPUT"

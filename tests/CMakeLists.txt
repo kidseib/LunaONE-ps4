@@ -40,9 +40,11 @@ add_test(NAME tls_config_check
             -DCONFIG=${CMAKE_CURRENT_SOURCE_DIR}/../third_party/streaming/lunacore_dtls_config.h
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tls_config_test.cmake")
 
+# bash is explicit: the scripts arrive without an executable bit when the tree
+# is written through the GitHub API.
 if(UNIX)
     add_test(NAME ca_bundle_check
-        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../app/ps4/fetch-ca-bundle.sh"
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/../app/ps4/fetch-ca-bundle.sh"
                 --check "${CMAKE_CURRENT_SOURCE_DIR}/data/ps4-cacert.pem")
 endif()
 
