@@ -11,6 +11,7 @@
 #include "luna/recent_games.hpp"
 
 #include "diagnostics.hpp"
+#include "selfcheck.hpp"
 
 #include <orbis/Net.h>
 #include <orbis/NetCtl.h>
@@ -234,7 +235,119 @@ std::string ChooseMarket(VideoOut& display, Controller& controller)
     }
 }
 
+void RunSignIn(VideoOut& display, Controller& controller);
+
+// The self-check is drawn entirely from memory: it has to stay readable when
+// the filesystem, the journal or the allocator is what failed. Page 1 is the
+// summary (the failing lines only); the following pages are the full log.
+void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
+{
+    constexpr std::size_t kBodyLines = kMaximumScreenLines - 2;
+    std::vector<std::string> live;
+    live.reserve(kBodyLines);
+    const auto progress = [&](const std::string& line)
+    {
+        if (live.size() == kBodyLines) live.erase(live.begin());
+        live.push_back(line);
+        std::vector<std::string> lines;
+        lines.push_back(std::string("LunaONE ") + LUNAONE_PS4_BUILD + " self-check");
+        for (const auto& part : live) lines.push_back(part);
+        lines.push_back("Running... a full run can take a minute");
+        DrawLines(display, lines);
+    };
+
+    for (;;)
+    {
+        Screen(display, {"LunaONE " LUNAONE_PS4_BUILD, "Running self-check...",
+                         "No account is used and no user data is changed."});
+        live.clear();
+        const SelfCheckResult result = RunSelfCheck(progress);
+
+        const std::size_t body_pages = std::max<std::size_t>(
+            1, (result.lines.size() + kBodyLines - 1) / kBodyLines);
+        const std::size_t pages = body_pages + 1;
+        std::size_t page = 0;
+
+        GamepadState pad;
+        controller.Read(pad);
+        std::uint16_t previous = pad.buttons;
+        for (;;)
+        {
+            std::vector<std::string> lines;
+            lines.push_back("Self-check  ok " + std::to_string(result.passed) +
+                            "  fail " + std::to_string(result.failed) +
+                            "  info " + std::to_string(result.notes));
+            if (page == 0)
+            {
+                std::size_t shown = 0;
+                for (const auto& line : result.lines)
+                    if (line.rfind("FAIL", 0) == 0 && shown < kBodyLines - 1)
+                    {
+                        lines.push_back(line);
+                        ++shown;
+                    }
+                if (shown == 0)
+                    lines.push_back("No failures recorded.");
+            }
+            else
+            {
+                const std::size_t first = (page - 1) * kBodyLines;
+                for (std::size_t index = first;
+                     index < result.lines.size() && index < first + kBodyLines; ++index)
+                    lines.push_back(result.lines[index]);
+            }
+            lines.push_back(
+                "Cross: next  Square: prev  Triangle: rerun  Circle: " +
+                std::string(exit_after ? "exit" : "back"));
+            DrawLines(display, lines);
+
+            std::uint16_t pressed = 0;
+            while ((pressed = Pressed(controller, previous)) == 0)
+                std::this_thread::sleep_for(12ms);
+            if (pressed & kB)
+            {
+                if (exit_after) ExitTitle();
+                return;
+            }
+            if (pressed & kA)
+                page = (page + 1) % pages;
+            else if (pressed & kX)
+                page = (page + pages - 1) % pages;
+            else if (pressed & kY)
+                break;
+        }
+    }
+}
+
+// One screen before any account work. The self-check is reachable without an
+// account, a writable directory or a working network, which is the whole point
+// of a diagnostic build.
 void Run(VideoOut& display, Controller& controller)
+{
+    for (;;)
+    {
+        std::uint16_t previous = 0;
+        Screen(display, {"LunaONE " LUNAONE_PS4_BUILD,
+                         "Cross: sign in to Amazon",
+                         "Square: run self-check (no account needed)",
+                         "Circle: exit"});
+        std::uint16_t pressed = 0;
+        while ((pressed = Pressed(controller, previous)) == 0)
+            std::this_thread::sleep_for(12ms);
+        if (pressed & kB)
+            return;
+        if (pressed & kX)
+        {
+            ShowSelfCheck(display, controller, false);
+            continue;
+        }
+        if (pressed & kA)
+            break;
+    }
+    RunSignIn(display, controller);
+}
+
+void RunSignIn(VideoOut& display, Controller& controller)
 {
     DeviceRegistration registration;
     bool saved = AmazonAuth::Load(registration);
@@ -376,8 +489,17 @@ int main()
         if (setenv("LUNAONE_DATA_DIR", "/data/lunaone", 0) != 0)
             throw std::runtime_error("Couldn't set the LunaONE storage path");
         lunanx::PrepareAppStorage();
+        // The private directory is 0700 because it holds the Amazon device
+        // token, and another title cannot open it (the user's FTP and file
+        // manager failed on it). The readable copy holds the same redacted
+        // journal lines only, so a folder browser can collect it.
+        std::string readable_detail;
+        const bool readable =
+            lunanx::EnableReadableRuntimeLog("/data/lunaone-public", &readable_detail);
         lunanx::InitializeRuntimeJournal(LUNAONE_PS4_BUILD);
         journal_ready = true;
+        LogRuntimeEvent("ps4", readable ? "readable_log_ready" : "readable_log_unavailable",
+                        readable_detail);
 
         // The stick is probed before any network call, so every later line is
         // already on it when the console fails.
@@ -401,7 +523,11 @@ int main()
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL);
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
         sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM);
-        if (sceSysmoduleIsLoaded(ORBIS_SYSMODULE_RANDOM) < 0)
+        // sceSysmoduleIsLoaded returns 0 when the module is loaded and a
+        // positive value when it is not (see the OpenOrbis documentation);
+        // testing "< 0" left a missing random module undetected, so TLS ran
+        // without entropy and failed later with an unrelated error.
+        if (sceSysmoduleIsLoaded(ORBIS_SYSMODULE_RANDOM) != 0)
             throw std::runtime_error("Couldn't load the PS4 random-number module");
         const int network = sceNetInit();
         LogRuntimeEvent("ps4", "net_init", "code=" + std::to_string(network));
@@ -424,6 +550,13 @@ int main()
             throw std::runtime_error("HTTPS init (" + std::to_string(https) + "): " + curl_easy_strerror(https));
         const auto cleanup = std::unique_ptr<void, void (*)(void*)>(
             &display, [](void*) { curl_global_cleanup(); });
+        // A heap that cannot serve one modest block cannot do anything else:
+        // go straight to the self-check instead of the sign-in error screen.
+        if (!HeapLooksUsable())
+        {
+            LogRuntimeEvent("ps4", "heap_unusable");
+            ShowSelfCheck(display, controller, true);
+        }
         Run(display, controller);
     }
     catch (const std::exception& error)
