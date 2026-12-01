@@ -1,15 +1,18 @@
-# PS4 console checklist (alpha 6)
+# PS4 console checklist (alpha 7)
 
-One session, one package, as many subsystems as possible. Nothing below is
-verified until a log from your console says so; the checklist is written so the
-log identifies every failure without a second run.
+One session, one package, as many subsystems as possible. The first section is
+new and is the important one: alpha 7 can diagnose itself on screen, without an
+account, a USB stick or a readable filesystem. Nothing below is verified until a
+log or a photograph from your console says so.
 
 ## Before you start
 
-- Package: `LunaONE-PS4-alpha.6.pkg` from the `ps4-alpha.6` GitHub release (or
-  the artifact attached to the build). Its `.sha256` sits next to it.
+- Package: `LunaONE-PS4-alpha.7.pkg` from the `ps4-alpha.7` GitHub release, with
+  its `.sha256` next to it.
 - A USB stick formatted **FAT32 or exFAT** (not the PS4 extended-storage
-  format), with at least 1 MB free, plugged in **before** the app starts.
+  format), plugged in **before** the app starts. On a normally sandboxed title
+  `/mnt/usb*` is not visible and the app will say so; that is expected and not a
+  fault of the stick.
 - The console on the same network as a phone or PC you can open a browser on.
 - GoldHEN (or another enabler) running, as for any homebrew PKG.
 
@@ -19,58 +22,101 @@ log identifies every failure without a second run.
    Installer**, choose it, install.
 2. Start **LunaONE** from the home screen.
 
-Expected: the app opens on a 720p frame. If it exits immediately, the log is
-still written first — see "After the session".
+Expected: a 720p screen with four lines:
 
-## A. Storage, journal and USB mirror
+```
+LunaONE alpha.7
+Cross: sign in to Amazon
+Square: run self-check (no account needed)
+Circle: exit
+```
+
+If the app exits immediately, the log was still written first — see "After the
+session".
+
+## 0. Self-check (do this first)
+
+| # | Do | Expected | Where the result is |
+| - | -- | -------- | ------------------- |
+| 0.1 | Press **Square** on the first screen | "Running self-check...", then a summary page | on screen, and `event=selfcheck` lines in the log |
+| 0.2 | Read page 1 | It lists only the `FAIL` lines, or "No failures recorded." | photograph this page |
+| 0.3 | Press **Cross** | Next page: the full log, one line per probe | — |
+| 0.4 | Press **Triangle** | Runs again (a second run takes another minute) | — |
+| 0.5 | Press **Circle** | Back to the first screen | — |
+
+The self-check makes the same public device-code request as sign-in (it creates
+a code that expires in ten minutes and discards it). It uses no account, writes
+only `.lunaone-selfcheck` in the two LunaONE directories and deletes it, and
+never removes user data.
+
+### What each group means
+
+| Lines | Group | Reading it |
+| --- | --- | --- |
+| `firmware`, `process`, `memory pool`, `module random`, `netctl ip` | runtime | `module random` must be `loaded`; `netctl ip` must be your console's address. |
+| `malloc ...`, `mmap ...`, `vector 8mb`, `thread create` | allocator | `malloc 256x4k: 256/256` and `malloc 16mb: ok` mean the `curl 27` is not general memory exhaustion. |
+| `stat ...`, `stat abi ...` | filesystem + ABI | `/data/lunaone` is `mode=0700 uid=1` by design; `/data/lunaone-public` must be `mode=0755`. `stat abi` must say `ok`. |
+| `private dir write+read`, `public dir write+read`, `journal` | persistence | `ok` means the app can store the Amazon token and the log. |
+| `usb ...` | removable storage | Absent when `/mnt` is not in the sandbox; that is the expected result on a normal title. |
+| `libcurl`, `curl features`, `curl_easy_init` | libcurl | `ssl_feature=1` is required. |
+| `mbedtls`, `tls records`, `psa_crypto_init`, `entropy 32b`, `trust store`, `cipher suites` | TLS stack | `tls records: in=16384 out=4096` is required; `trust store parse` must give 7 certificates. |
+| `dns ...` | DNS | Each line is an address and a time; `code=-3` is EAI_AGAIN. |
+| `tcp api.amazon.com:443`, `http www.amazon.com` | transport | `curl=0` means the socket path works; a status of 301 on the HTTP line is fine. |
+| `https www.amazon.com`, `https api.amazon.com` | TLS end to end | `curl=0` plus any HTTP status proves the handshake and trust store. |
+| `amazon codepair` | the failing request | `OK curl=0 status=200` means sign-in should work; `OUT_OF_MEMORY curl=27` reproduces alpha 5/6 with the detail on the same line. |
+
+If page 1 shows `amazon codepair: OK`, continue with section C; the sign-in
+failure is gone.
+
+## A. Storage, journal and the readable copy
 
 | # | Do | Expected | Log evidence |
 | - | -- | -------- | ------------ |
-| A1 | Start the app with the stick inserted | No error, main screen appears | `usb_log_ready` with `detail=root=/mnt/usbN path=/mnt/usbN/LunaONE/ps4-runtime.log` |
-| A2 | Open the stick on a PC | `LunaONE/` with `README.txt`, `ps4-runtime.log` | — |
-| A3 | Read `README.txt` | It says the log has no tokens, bodies or cookies | — |
+| A1 | Start the app with the stick inserted | Main screen appears; a stick failure is reported but never blocks | `usb_log_ready` with `detail=root=/mnt/usbN path=...`, or `usb_log_unavailable` with `mkdir=... probe=ENOENT(2) ...` |
+| A2 | Read the reason on an unavailable stick | It names the errno and the `mkdir` code; `ENOENT` means the sandbox, `EROFS` means a read-only mount | the `detail=` of `usb_log_unavailable` |
+| A3 | Open `/data/lunaone-public/ps4-runtime.log` over FTP | Readable, same lines as the private log | `readable_log_ready` with `path=/data/lunaone-public/ps4-runtime.log` |
 
-If A1 says `usb_log_unavailable`, the reason is in `detail=` (read-only,
-missing, full). The private log is still at `/data/lunaone/ps4-runtime.log` and
-Square on any error screen copies it once the stick is writable.
+`/data/lunaone` itself stays `0700` because `amazon_device.json` lives there;
+another title cannot open it, and that is intended. The `-public` copy contains
+only journal lines, which never include a token, a cookie, a request body or a
+query string.
 
 ## B. Boot diagnostics
 
-The first lines of `ps4-runtime.log` must contain:
+The first lines of the journal must contain:
 
 ```
-category=app event=start version=alpha.6
-category=ps4 event=boot_env build=alpha.6 firmware=... ip=... direct_memory=... tls_in=16384 tls_out=4096
+category=app event=start version=alpha.7
+category=ps4 event=readable_log_ready path=/data/lunaone-public/ps4-runtime.log
+category=ps4 event=boot_env build=alpha.7 firmware=... ip=... direct_memory=... tls_in=16384 tls_out=4096
 category=ps4 event=curl_env version=... ssl=... ssl_feature=1
 category=ps4 event=heap_report ...
-category=ps4 event=memory_probe 1mb=ok 4mb=ok 16mb=... 64mb=...
+category=ps4 event=memory_probe 1mb=ok 16mb=ok
 category=ps4 event=net_init code=...
 category=ps4 event=netctl_init code=...
 ```
 
 - `tls_in` **must** be 16384. 4096 means the 4 KiB incoming-record mistake is
   back and Amazon will fail with `-0x7200`.
-- `memory_probe` failing at 16 MB or 64 MB explains a later `curl 27`.
-- `ssl_feature=0` means the curl in the package was built without TLS and
-  nothing will connect.
+- `memory_probe` is deliberately short in alpha 7; the full ladder is in the
+  self-check. A failure at **1 MB** at this point sends the app straight to the
+  self-check with `event=heap_unusable`.
+- `ssl_feature=0` means the curl in the package was built without TLS.
 
 ## C. Sign-in
 
 | # | Do | Expected | Log evidence |
 | - | -- | -------- | ------------ |
-| C1 | Choose a country | Label shows the native name in ASCII plus `(amazon.xx)` | `market_selected market=<store code>`, e.g. `market=com` or `market=co.uk` |
-| C2 | Wait for the code screen | Address and code are readable, nothing clipped | `device_code_received` |
+| C1 | Cross on the first screen, then choose a country | Native name in ASCII plus `(amazon.xx)` | `market_selected market=<store code>` |
+| C2 | Wait for the code screen | Address and code readable, nothing clipped | `device_code_received` |
 | C3 | Open the address, enter the code, approve | App continues by itself | `device_signin_saved` |
 | C4 | Press Circle on the code screen | The app stops with a message instead of hanging | `application_error` carrying `Connexion annulée.` |
 
-Circle on the code screen is not a soft cancel in alpha 6: it ends the app
-rather than returning to the picker. Relaunch to sign in again, and treat the
-message as expected rather than as a crash.
+Circle on the code screen still ends the app instead of returning to the picker
+(deliberately unchanged in a diagnostics build). Relaunch to try again.
 
-If C2 never appears: look for `https_request_failed curl=... verify=...` and
-`event=end ... url=https://api.amazon.com/... result=error`. The alpha 6 client
-writes the curl code, the SSL verify result, the socket errno, the primary IP
-and the sanitized URL for exactly this case.
+If C2 never appears, the self-check's `amazon codepair` line is the same failure
+with more detail; send both.
 
 ## D. Catalog
 
@@ -94,8 +140,7 @@ title list, not the network.
 | E5 | Start the same game again | Second session works | a second `playback_start` after the first `playback_stop` |
 
 Record, in the report: video present y/n, audio present y/n, input present y/n,
-time to first frame, and whether the picture freezes when the log is being
-mirrored (it should not: artwork and session polls are not traced).
+time to first frame, and whether the picture freezes while the log is mirrored.
 
 ## F. Error screens
 
@@ -103,7 +148,7 @@ mirrored (it should not: artwork and session polls are not traced).
 | - | -- | -------- |
 | F1 | Turn the network off, then press Cross on a game | A message screen with a readable reason |
 | F2 | Cross | Next page, if the text has more than one |
-| F3 | Square | `Saved: /mnt/usbN/LunaONE/ps4-runtime.log` or the reason it failed |
+| F3 | Square | `Saved: ...` or the exact reason it failed, with the errno name |
 | F4 | Circle | Returns without losing the picked game position |
 
 The footer (`Square: save log to USB  Circle: back`) must always be visible.
@@ -112,9 +157,11 @@ The footer (`Square: save log to USB  Circle: back`) must always be visible.
 
 Send, in one message:
 
-1. `LunaONE/ps4-runtime.log` (and `ps4-runtime.device.log` if present).
-2. The sections above with `pass` / `fail` and one line of what happened.
-3. Firmware version and connection type (wired or Wi-Fi).
+1. A photograph of self-check **page 1** (and page 2 if a failure needs context).
+2. `LunaONE/ps4-runtime.log` if the stick was visible, otherwise
+   `/data/lunaone-public/ps4-runtime.log`.
+3. The sections above with `pass` / `fail` and one line of what happened.
+4. Firmware version and connection type (wired or Wi-Fi).
 
 The log is plain text and contains no token, cookie or response body. If you
-prefer, replace the `ip=` value before attaching it.
+prefer, replace the `ip=` value before sending it.
