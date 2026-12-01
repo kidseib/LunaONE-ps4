@@ -12,8 +12,15 @@ int mbedtls_hardware_poll(void *context, unsigned char *output, size_t length, s
 {
     (void)context;
     *written = 0;
-    if (length && sceRandomGetRandomNumber(output, length) != 0)
-        return MBEDTLS_ERR_ENTROPY_SOURCE_FAILED;
+    // Mbed TLS can ask for 128 bytes. libSceRandom accepts up to 64 per call.
+    const size_t max_request = 64;
+    for (size_t offset = 0; offset < length;) {
+        const size_t remaining = length - offset;
+        const size_t chunk = remaining < max_request ? remaining : max_request;
+        if (sceRandomGetRandomNumber(output + offset, chunk) != 0)
+            return MBEDTLS_ERR_ENTROPY_SOURCE_FAILED;
+        offset += chunk;
+    }
     *written = length;
     return 0;
 }
