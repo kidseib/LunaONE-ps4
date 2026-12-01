@@ -32,6 +32,9 @@ void ConfigureTls(CURL* curl)
     curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
 #elif defined(__ORBIS__)
     curl_easy_setopt(curl, CURLOPT_CAINFO, "/app0/cacert.pem");
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 #endif
 }
 
@@ -183,6 +186,12 @@ HttpResponse HttpClient::Request(
         char* primary_ip = nullptr;
         curl_easy_getinfo(curl.get(), CURLINFO_SSL_VERIFYRESULT, &verify_result);
         curl_easy_getinfo(curl.get(), CURLINFO_PRIMARY_IP, &primary_ip);
+#ifdef __ORBIS__
+        long socket_error = 0;
+        curl_easy_getinfo(curl.get(), CURLINFO_OS_ERRNO, &socket_error);
+        LogRuntimeEvent("ps4", "https_request_failed", "curl=" + std::to_string(result) +
+            " verify=" + std::to_string(verify_result) + " socket=" + std::to_string(socket_error));
+#endif
         std::ostringstream detail;
         detail << "url=" << safe_url
                << " curl_code=" << static_cast<int>(result)
@@ -207,6 +216,11 @@ HttpResponse HttpClient::Request(
 
     long status_code = 0;
     curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status_code);
+#ifdef __ORBIS__
+    if (journal_request || status_code >= 400)
+        LogRuntimeEvent("ps4", "https_response", "status=" + std::to_string(status_code) +
+            " elapsed_ms=" + std::to_string(elapsed_ms));
+#endif
     if (journal_request)
     {
         EndRuntimeOperation(

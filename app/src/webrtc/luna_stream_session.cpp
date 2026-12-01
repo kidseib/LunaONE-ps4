@@ -174,6 +174,10 @@ struct LunaStreamSession::Connection
         try
         {
             const auto* bytes = reinterpret_cast<const std::uint8_t*>(data);
+#ifdef __ORBIS__
+            LogRuntimeEvent("ps4", "server_message", "channel=" + std::to_string(sid) +
+                " bytes=" + std::to_string(size) + " field=" + std::to_string(input::ServerMessageField(bytes, size)));
+#else
             std::string hex;
             for (std::size_t i = 0; i < std::min<std::size_t>(size, 96); ++i)
             {
@@ -183,6 +187,7 @@ struct LunaStreamSession::Connection
             }
             LogRuntimeEvent("luna", "server_message", "sid=" + std::to_string(sid) + " size=" + std::to_string(size) +
                 " field=" + std::to_string(input::ServerMessageField(bytes, size)) + " hex=" + hex);
+#endif
         }
         catch (...)
         {
@@ -339,8 +344,14 @@ struct LunaStreamSession::Connection
 };
 
 LunaStreamSession::LunaStreamSession(const luna::LunaClient& client, luna::Game game, Callbacks callbacks)
+    : LunaStreamSession(client, std::move(game), std::move(callbacks), LoadPlaybackPreferences())
+{
+}
+
+LunaStreamSession::LunaStreamSession(const luna::LunaClient& client, luna::Game game, Callbacks callbacks,
+                                     PlaybackPreferences preferences)
     : client_(client), game_(std::move(game)), callbacks_(std::move(callbacks)),
-      preferences_(ResolvedPlaybackPreferences(LoadPlaybackPreferences())), display_(PlaybackDisplay(preferences_))
+      preferences_(ResolvedPlaybackPreferences(preferences)), display_(PlaybackDisplay(preferences_))
 {
     display_.dynamic_downsampling = kDynamicDownsampling;
 }

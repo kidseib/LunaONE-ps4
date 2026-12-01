@@ -3,6 +3,7 @@
 
 #include "core/app_paths.hpp"
 #include "core/i18n.hpp"
+#include "core/runtime_journal.hpp"
 #include "luna/amazon_auth.hpp"
 #include "luna/entitlement_policy.hpp"
 #include "luna/recent_games.hpp"
@@ -27,9 +28,14 @@ using namespace std::chrono_literals;
 using namespace lunanx::input;
 using namespace lunanx::luna;
 using namespace lunaone::ps4;
+using lunanx::LogRuntimeEvent;
+
+bool journal_ready = false;
 
 [[noreturn]] void ExitTitle()
 {
+    if (journal_ready)
+        lunanx::ShutdownRuntimeJournal();
     sceSystemServiceLoadExec("exit", nullptr);
     // The system can finish closing the title asynchronously.
     std::this_thread::sleep_for(10s);
@@ -116,11 +122,32 @@ std::string ChooseMarket(VideoOut& display, Controller& controller)
 void Run(VideoOut& display, Controller& controller)
 {
     DeviceRegistration registration;
-    if (!AmazonAuth::Load(registration))
+    bool saved = AmazonAuth::Load(registration);
+    if (saved)
+    {
+        Screen(display, {"LunaONE", "An Amazon account is saved",
+                         "Cross: sign in    Triangle: use another account    Circle: exit"});
+        std::uint16_t previous = 0;
+        for (;;)
+        {
+            const auto buttons = Pressed(controller, previous);
+            if (buttons & kB) return;
+            if (buttons & kA) break;
+            if (buttons & kY)
+            {
+                saved = false;
+                break;
+            }
+            std::this_thread::sleep_for(12ms);
+        }
+    }
+    LogRuntimeEvent("ps4", saved ? "saved_signin_loaded" : "device_signin_selected");
+    if (!saved)
     {
         const auto market = ChooseMarket(display, controller);
         Screen(display, {"LunaONE", "Requesting an Amazon sign-in code..."});
         registration = AmazonAuth::SignInWithCode(market, [&](const DeviceCodeChallenge& challenge) {
+            LogRuntimeEvent("ps4", "device_code_received");
             Screen(display, {"LunaONE", "Open this address on your phone or another browser",
                              challenge.verification_url, "Enter this code", challenge.user_code,
                              "Circle: cancel"});
@@ -134,6 +161,7 @@ void Run(VideoOut& display, Controller& controller)
             try { AmazonAuth::Deregister(registration); } catch (const std::exception&) {}
             throw std::runtime_error("Couldn't save Amazon sign-in");
         }
+        LogRuntimeEvent("ps4", "device_signin_saved");
     }
 
     lunanx::SetUiLanguage("en");
@@ -141,21 +169,26 @@ void Run(VideoOut& display, Controller& controller)
     cookies.SetCookies(registration.cookies);
     LunaClient client(std::move(cookies), std::move(registration));
     Screen(display, {"LunaONE", "Signing in and loading your games..."});
+    LogRuntimeEvent("ps4", "account_signin_start");
     client.SignIn();
+    LogRuntimeEvent("ps4", "account_signin_ok");
     std::vector<Game> games;
     std::set<std::string> keys;
     for (const auto& shelf : client.FetchShelves())
         for (const auto& game : shelf.games)
             if (IsIncludedInPlan(game, client.Plan()) && InsertGameKeys(keys, game)) games.push_back(game);
+    LogRuntimeEvent("ps4", "catalog_received", "games=" + std::to_string(games.size()));
     if (games.empty()) throw std::runtime_error("No playable games were found on your Luna account");
 
     std::size_t selected = 0;
     std::uint16_t previous = 0;
+    auto settings = lunanx::LoadPlaybackPreferences();
     for (;;)
     {
         const auto position = std::to_string(selected + 1) + " / " + std::to_string(games.size());
         Screen(display, {"LunaONE", position, games[selected].title,
-                         "Left / Right: select    Cross: play    Circle: exit"});
+                         "Left / Right: select    Cross: play    Circle: exit",
+                         settings.audio ? "Triangle: mute game audio" : "Triangle: enable game audio"});
         for (;;)
         {
             const auto buttons = Pressed(controller, previous);
@@ -170,13 +203,30 @@ void Run(VideoOut& display, Controller& controller)
                 selected = (selected + 1) % games.size();
                 break;
             }
+            if (buttons & kY)
+            {
+                auto changed = settings;
+                changed.audio = !changed.audio;
+                if (lunanx::SavePlaybackPreferences(changed))
+                    settings = std::move(changed);
+                else
+                {
+                    LogRuntimeEvent("ps4", "audio_setting_save_failed");
+                    Screen(display, {"LunaONE", "Couldn't save the audio setting", "Circle: return to games"});
+                    WaitForBack(controller);
+                    previous = kB;
+                }
+                break;
+            }
             if (buttons & kA)
             {
                 Screen(display, {"Launching", games[selected].title, "L3 + R3 + R1: stop stream"});
                 try { Play(client, games[selected], display, controller, {}); }
                 catch (const std::exception& error)
                 {
-                    Screen(display, {"Luna stream ended", error.what(), "Circle: return to games"});
+                    LogRuntimeEvent("ps4", "playback_failed");
+                    Screen(display, {"Luna stream ended", error.what(), "Circle: return to games",
+                                     "Log: /data/lunaone/ps4-runtime.log"});
                     WaitForBack(controller);
                 }
                 GamepadState pad;
@@ -207,6 +257,13 @@ int main()
 
     try
     {
+        if (setenv("LUNAONE_DATA_DIR", "/data/lunaone", 0) != 0)
+            throw std::runtime_error("Couldn't set the LunaONE storage path");
+        lunanx::PrepareAppStorage();
+        lunanx::InitializeRuntimeJournal(LUNAONE_PS4_BUILD);
+        journal_ready = true;
+        LogRuntimeEvent("ps4", "storage_display_controller_ready");
+
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL);
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
@@ -214,19 +271,20 @@ int main()
         if (sceSysmoduleIsLoaded(ORBIS_SYSMODULE_RANDOM) < 0)
             throw std::runtime_error("Couldn't load the PS4 random-number module");
         const int network = sceNetInit();
+        LogRuntimeEvent("ps4", "net_init", "code=" + std::to_string(network));
         if (network < 0 && network != static_cast<int>(0x80410101))
             throw std::runtime_error("Couldn't initialize the PS4 network service");
         const int network_control = sceNetCtlInit();
+        LogRuntimeEvent("ps4", "netctl_init", "code=" + std::to_string(network_control));
         if (network_control < 0 && network_control != static_cast<int>(0x80412101))
             throw std::runtime_error("Couldn't initialize PS4 network control");
 
-        if (setenv("LUNAONE_DATA_DIR", "/data/lunaone", 0) != 0)
-            throw std::runtime_error("Couldn't set the LunaONE storage path");
-        lunanx::PrepareAppStorage();
         const auto tls = psa_crypto_init();
+        LogRuntimeEvent("ps4", "tls_init", "code=" + std::to_string(tls));
         if (tls != PSA_SUCCESS)
             throw std::runtime_error("Couldn't initialize TLS crypto (" + std::to_string(tls) + ")");
         const auto https = curl_global_init(CURL_GLOBAL_DEFAULT);
+        LogRuntimeEvent("ps4", "https_init", "code=" + std::to_string(https));
         if (https != CURLE_OK)
             throw std::runtime_error("HTTPS init (" + std::to_string(https) + "): " + curl_easy_strerror(https));
         const auto cleanup = std::unique_ptr<void, void (*)(void*)>(
@@ -235,7 +293,10 @@ int main()
     }
     catch (const std::exception& error)
     {
-        Screen(display, {"LunaONE", error.what(), "Circle: exit"});
+        if (journal_ready)
+            LogRuntimeEvent("ps4", "application_error");
+        Screen(display, {"LunaONE", error.what(), "Circle: exit",
+                         "Log: /data/lunaone/ps4-runtime.log"});
         WaitForBack(controller);
         ExitTitle();
     }

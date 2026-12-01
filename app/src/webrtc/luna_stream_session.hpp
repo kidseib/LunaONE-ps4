@@ -43,6 +43,8 @@ class LunaStreamSession
     };
 
     LunaStreamSession(const luna::LunaClient& client, luna::Game game, Callbacks callbacks);
+    LunaStreamSession(const luna::LunaClient& client, luna::Game game, Callbacks callbacks,
+                      PlaybackPreferences preferences);
     ~LunaStreamSession();
     void Start();
     void Stop(bool end_remote_session = false);

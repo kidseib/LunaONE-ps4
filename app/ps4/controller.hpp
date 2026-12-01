@@ -25,7 +25,8 @@ class Controller
     {
         if (handle_ >= 0) return 0;
         int result = scePadInit();
-        if (result < 0) return result;
+        constexpr int already_initialized = static_cast<int>(0x80920002);
+        if (result < 0 && result != already_initialized) return result;
         std::int32_t user = 0;
         result = sceUserServiceGetInitialUser(&user);
         if (result < 0) return result;

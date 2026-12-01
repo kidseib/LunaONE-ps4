@@ -254,6 +254,7 @@ if(LUNAONE_PS4)
     find_library(LUNAONE_PS4_SWSCALE swscale REQUIRED)
     find_library(LUNAONE_PS4_AVUTIL avutil REQUIRED)
     add_executable(lunaone_ps4 app/ps4/main.cpp app/ps4/dns.c)
+    target_compile_definitions(lunaone_ps4 PRIVATE LUNAONE_PS4_BUILD="alpha.5")
     target_include_directories(lunaone_ps4 PRIVATE "${LUNAONE_PS4_FFMPEG_INCLUDE}")
     target_link_libraries(lunaone_ps4 PRIVATE LunaONE::Stream opus CURL::libcurl mbedtls mbedx509 mbedcrypto
         "${LUNAONE_PS4_AVCODEC}" "${LUNAONE_PS4_SWSCALE}" "${LUNAONE_PS4_AVUTIL}"
