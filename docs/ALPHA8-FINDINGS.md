@@ -106,10 +106,14 @@ and the Mbed TLS already linked into the application:
   a transport verdict, a status, a duration and a short error name.
 
 `HttpClient::Request` keeps using libcurl first — a working curl is the better
-client — and on the PS4 build, when `curl_easy_perform` fails, records the curl
-code and retries the same request on the native transport. When the native
-request answers, the response is returned as if curl had produced it, so
-sign-in, registration and catalog code are unchanged. Every request writes one
+client — and on the PS4 build, when `curl_easy_perform` fails **before the
+request can reach Amazon** (out of memory, init, name resolution, proxy,
+connect or TLS-handshake failures), records the curl code and retries the same
+request on the native transport. A timeout or a receive error is not retried:
+the request may already have been served, and the callers POST non-idempotent
+operations (device code, player login, game session). When the native request
+answers, the response is returned as if curl had produced it, so sign-in,
+registration and catalog code are unchanged. Every request writes one
 `https_curl_failed_native_used` line naming both results.
 
 Redirects are handled more strictly than a browser would: a redirect that would
@@ -170,7 +174,10 @@ are taken from it, and both are visible in the transport source.
 | `socketpair af_unix` | `socketpair(AF_UNIX, SOCK_STREAM)`, curl's second choice. |
 | `loopback tcp` | listener + connect on `127.0.0.1`, curl's fallback choice. |
 | `curl multi init` | `curl_multi_init()` directly. `null` reproduces alpha 5–7 in one line. |
+| `curl_global_init` | the global-init code, which alpha 7 checked only at boot. |
+| `curl setopt` | whether curl accepted every option the probes set; a rejection names the option and its code. |
 | `native tcp api.amazon.com:443` | raw socket connect, no libcurl, no TLS. |
+| `native http www.amazon.com` | the new transport over plain HTTP: resolver, socket and parser without TLS. |
 | `native https api.amazon.com` | the new transport, TLS verified. |
 | `native amazon codepair` | the new transport on the exact sign-in request. |
 | `public log file` | the readable copy is reopened like FTP would, with its modes and contents checked. |

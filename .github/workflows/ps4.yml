@@ -117,28 +117,62 @@ jobs:
           Automated build from the `ps4-port` branch with the pinned OpenOrbis
           toolchain, validated with PkgTool and checksummed below.
 
-          ## Alpha 7: runtime diagnostics
+          ## Alpha 8: libcurl code 27 diagnosed, native HTTPS transport
 
-          The first screen offers **Square: run self-check**. It needs no Amazon
-          account, no writable directory and no reachable network, and it tests
-          the allocator (a 4 KiB to 128 MiB ladder, `mmap`, a vector, a thread),
-          the filesystem and directory creation with both `sceKernelStat` and
-          libc `stat`, the journal, DNS, TCP, HTTP, HTTPS, the TLS stack, libcurl
-          and the exact `https://api.amazon.com/auth/create/codepair` POST that
-          sign-in makes first. Results page with Cross and Square, rerun with
-          Triangle, and every line carries the raw CURLcode, PS4 kernel code or
-          errno name.
+          Alpha 7 showed every libcurl transfer failing with `curl=27`
+          (`CURLE_OUT_OF_MEMORY`), status 0, in 0 ms, with an empty error buffer —
+          including a connect-only socket test — while the heap (128 MB), `mmap`,
+          DNS, entropy, the CA bundle (7 certificates), 170 cipher suites and
+          `psa_crypto_init` all passed. In curl 8.23.0 `curl_easy_perform`
+          returns that code when it cannot build its implicit multi handle, and
+          the multi handle fails on `Curl_wakeup_init()`: a pipe or socketpair
+          curl only needs for `curl_multi_wakeup`, which this application never
+          calls. The "out of memory" was an initialisation failure reported as
+          OOM, before any socket existed.
 
-          This build also fixes the 128-byte libc `struct stat` ABI, replaces
-          the misleading `read_only(2)` USB message with the real `mkdir` code
-          and errno, and writes a readable copy of the journal to
-          `/data/lunaone-public/ps4-runtime.log`. Nothing is deleted and no
-          permission is widened.
+          This build:
 
-          **Console behaviour is unverified**: no part of this build has run on
-          a PS4. `docs/CONSOLE-CHECKLIST.md` lists the one session that proves
-          it; `docs/ALPHA7-FINDINGS.md` explains the alpha 6 failures and how to
-          read each self-check line.
+          - Adds a native HTTPS transport (`app/src/core/native_https.cpp`): BSD
+            sockets plus the Mbed TLS already in the package, with
+            `MBEDTLS_SSL_VERIFY_REQUIRED` and host-name verification against
+            `/app0/cacert.pem`. Sign-in, registration and catalog requests keep
+            using libcurl first and, when curl fails **before the request can
+            reach Amazon**, are retried on this transport and logged as
+            `https_curl_failed_native_used`. A timeout or receive error is not
+            retried, so a non-idempotent POST cannot be repeated.
+          - Applies the readable log's `0755`/`0644` with `sceKernelFchmod` after
+            creation (a `077` umask was turning them into `0700`/`0600`, which is
+            why `/data/lunaone-public/ps4-runtime.log` was invisible over FTP),
+            verifies it by reopening it, and re-applies the mode after a 512 KiB
+            rotation.
+          - Refuses an `https` to `http` redirect and drops `Authorization` and
+            `Cookie` when a redirect changes host; sockets use `SO_NOSIGPIPE`
+            and `MSG_NOSIGNAL` so a closed peer cannot kill the app.
+          - Leaves TLS verification strict, `/data/lunaone` at `0700`, and
+            deletes nothing.
+
+          ### What the self-check adds
+
+          `Square: run self-check` now also reports:
+
+          | Line | Meaning |
+          | --- | --- |
+          | `pipe`, `socketpair af_unix`, `loopback tcp` | the three primitives curl can use for its wakeup pair |
+          | `curl multi init` | `curl_multi_init()`; `null` reproduces alpha 5-7 in one line |
+          | `curl_global_init`, `curl setopt` | the global-init code, and whether curl accepted every option the probes set |
+          | `native tcp api.amazon.com:443` | raw socket, no libcurl, no TLS |
+          | `native http www.amazon.com` | the native transport over plain HTTP |
+          | `native https api.amazon.com`, `native amazon codepair` | the native transport on TLS and on the exact sign-in request |
+          | `public log file` | the readable copy reopened the way FTP reads it, with mode, owner and line count |
+
+          If `native amazon codepair` returns `status=200`, sign-in works even
+          while every curl line still reports 27.
+
+          **Console behaviour is unverified**: no part of this build has run on a
+          PS4. `docs/CONSOLE-CHECKLIST.md` is the session that proves it, and
+          `docs/ALPHA8-FINDINGS.md` explains the diagnosis, the code paths and
+          the host-side evidence (a live `codepair` 200 and a refused
+          wrong-host certificate).
 
           ### Checksum
 
