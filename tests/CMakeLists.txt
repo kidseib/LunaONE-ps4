@@ -20,6 +20,7 @@ lunaone_test(luna_sdp)
 lunaone_test(virtual_keyboard)
 lunaone_test(library_scene)
 lunaone_test(preferences_storage)
+lunaone_test(ui_text)
 
 target_link_libraries(amazon_device_sign_in PRIVATE jansson)
 target_link_libraries(luna_recent_catalog PRIVATE jansson)
@@ -28,6 +29,19 @@ target_link_libraries(recent_games PRIVATE jansson)
 if(TARGET lunaone_peer)
     lunaone_test(peer_packet_headers)
     target_link_libraries(peer_packet_headers PRIVATE lunaone_peer)
+endif()
+
+# lunacore_dtls_config.h must keep the default incoming record size: Amazon
+# endpoints send records larger than 4 KiB.
+add_test(NAME tls_config_check
+    COMMAND "${CMAKE_COMMAND}"
+            -DCONFIG=${CMAKE_CURRENT_SOURCE_DIR}/../third_party/streaming/lunacore_dtls_config.h
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tls_config_test.cmake")
+
+if(UNIX)
+    add_test(NAME ca_bundle_check
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../app/ps4/fetch-ca-bundle.sh"
+                --check "${CMAKE_CURRENT_SOURCE_DIR}/data/ps4-cacert.pem")
 endif()
 
 if(TARGET lunaone)

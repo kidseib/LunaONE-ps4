@@ -21,14 +21,33 @@ export DOTNET_BUNDLE_EXTRACT_BASE_DIR="$stage/.dotnet"
 
 title_id=LUNA00001
 content_id="IV0000-${title_id}_00-LUNAONEPS4000000"
-version=00.05
+version_file="$(dirname -- "$elf")/lunaone-version.txt"
+if [[ ! -f "$version_file" ]]; then
+    printf 'Missing %s; configure with -DLUNAONE_PS4_VERSION=alpha.N\n' "$version_file" >&2
+    exit 1
+fi
+label="$(tr -d '[:space:]' < "$version_file")"
+if [[ ! "$label" =~ ^alpha\.([0-9]+)$ ]]; then
+    printf 'Unsupported build label: %s\n' "$label" >&2
+    exit 1
+fi
+# The SFO stores a two-digit build number: alpha.6 -> 00.06.
+version="$(printf '00.%02d' "${BASH_REMATCH[1]}")"
 
 mkdir -p "$stage/sce_sys/about" "$stage/sce_module"
 "$tools/create-fself" -in="$elf" -out="$stage/orbis.oelf" --eboot "$stage/eboot.bin" --paid 0x3800000000000011
 rm -- "$stage/orbis.oelf"
-magick "$source_root/app/resources/LunaONE.png" -background '#111d29' -alpha remove     -resize 512x512 -gravity center -extent 512x512 "PNG24:$stage/sce_sys/icon0.png"
+image_tool="$(command -v magick || command -v convert || true)"
+if [[ -z "$image_tool" ]]; then
+    printf 'ImageMagick (magick or convert) is required for the package icon\n' >&2
+    exit 1
+fi
+"$image_tool" "$source_root/app/resources/LunaONE.png" -background '#111d29' -alpha remove \
+    -resize 512x512 -gravity center -extent 512x512 "PNG24:$stage/sce_sys/icon0.png"
 cp -- "$sample/sce_sys/about/right.sprx" "$stage/sce_sys/about/"
 cp -- "$sample/sce_module/libc.prx" "$sample/sce_module/libSceFios2.prx" "$stage/sce_module/"
+# The package CA bundle must be the verified Amazon/DigiCert root set.
+"$source_root/app/ps4/fetch-ca-bundle.sh" --check "$certs"
 cp -- "$certs" "$stage/cacert.pem"
 
 sfo="$stage/sce_sys/param.sfo"
@@ -50,4 +69,5 @@ pkgtool="$tools/PkgTool.Core"
     "$tools/create-gp4" -out pkg.gp4 --content-id="$content_id"         --files "eboot.bin cacert.pem sce_sys/icon0.png sce_sys/param.sfo sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx"
     "$pkgtool" pkg_build pkg.gp4 "$stage"
 )
-mv -- "$stage/$content_id.pkg" "$out/LunaONE-PS4-alpha.5.pkg"
+mv -- "$stage/$content_id.pkg" "$out/LunaONE-PS4-$label.pkg"
+printf 'Package: %s/LunaONE-PS4-%s.pkg (version %s)\n' "$out" "$label" "$version"
