@@ -76,6 +76,10 @@ change permissions.
 - The self-check reports both paths, their modes and a write/read/delete probe
   on each, so "can the app write?" and "can another process read?" stop being
   the same question.
+- Directory creation is probed on the internal storage itself
+  (`mkdir+rmdir public`: `sceKernelMkdir`, a stat, then `sceKernelRmdir`), not
+  only on a stick. On this console `/mnt` is invisible, so the USB loop could
+  never have tested it.
 
 ### 3. `CURLE_OUT_OF_MEMORY` — an allocator question, not exhausted RAM
 
@@ -156,6 +160,30 @@ struct for one call site and left the rest of the program (including
   instead of producing a silently wrong binary; delete the CMake cache and
   reconfigure.
 
+### 5. Linkage and compiler compatibility (audited, no defect found)
+
+The alpha 7 binary was inspected rather than assumed:
+
+- `lunaone_ps4` is an ELF64 x86-64 position-independent executable with three
+  `LOAD` segments.
+- Its dynamic section lists exactly ten `NEEDED` entries — `libkernel.so` and the
+  nine Sce modules (`SceAudioOut`, `SceNet`, `SceNetCtl`, `ScePad`, `SceRandom`,
+  `SceSysmodule`, `SceSystemService`, `SceUserService`, `SceVideoOut`) — and no
+  curl, Mbed TLS or FFmpeg library. All three are linked statically: 1,316
+  symbols with the `curl_`, `mbedtls_`/`psa_` and `avcodec_`/`sws_` prefixes are
+  defined inside the binary.
+- Compiler: the pinned clang 18.1.8 targeting `x86_64-unknown-freebsd12`, C++20,
+  `-O3 -DNDEBUG`, with `-fPIC -nostdlibinc -D_GNU_SOURCE -D__ORBIS__` and the
+  forced `-include app/ps4/ps4_abi.h`; the link is `ld.lld -pie --script link.x`
+  with `--start-group … -lc++ -lc++abi -lc -lkernel -lSceNet`.
+- The forced include is applied through `CMAKE_C_FLAGS_INIT` and
+  `CMAKE_CXX_FLAGS_INIT`, so it also reaches the separately built HTTPS (curl and
+  Mbed TLS) and video (FFmpeg) dependencies: one `struct stat` layout for the
+  whole binary, not just the app's own code.
+
+Nothing had to change here; the audit is recorded because "it links" is not the
+same claim as "it links the way the kernel expects".
+
 ## Do the three failures share a cause?
 
 | Pair | Shared cause? | Evidence |
@@ -192,6 +220,7 @@ once, at boot.
 | `usb /mnt/usb0: not visible: 0x80020002` | The title's sandbox has no `/mnt`; USB logging is impossible for this install and the fallbacks are the public log and the screen. Alpha 6 printed nothing at all for an invisible root. |
 | `stat /data/lunaone: dir mode=0700 uid=1` | Expected. The same line for `/data/lunaone-public` should say `mode=0755`. |
 | `private dir write+read: ok` | The app can persist the Amazon token; the FTP failure was only cross-process access. |
+| `mkdir+rmdir public: mode=0755 rmdir=ok` | Directory creation and removal work on internal storage, independently of `/mnt`. |
 | `dns api.amazon.com: <ip> <ms>` | DNS works. `code=-3` is EAI_AGAIN (resolver timeout). |
 | `tcp api.amazon.com:443: curl=0 ms=...` | The socket path works. `curl=7` is connection refused/unreachable. |
 | `http www.amazon.com: curl=0 status=301` | Plain HTTP works end to end. |

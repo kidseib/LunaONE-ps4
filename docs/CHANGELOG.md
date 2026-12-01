@@ -8,11 +8,10 @@ console is not "working"; it is "builds and validates".
 Package `LunaONE-PS4-alpha.7.pkg` (built by CI from `ps4-port`), checksum next to
 it in the release as `LunaONE-PS4-alpha.7.pkg.sha256`. The locally built package
 for this source hashes to
-`fe6d53e4e32d91ea30d1c7ced07d45bcff00b09ac9c849d189791a9ac9c8476b` in the first
-build of this source; the build that fixed the self-check's line truncation and
-the dead-heap screen hashes to
-`98224450f389d9ae01e9550b2ccfa84d55ca6da944e80c2d326736d8f6352b54`. The CI
-package is rebuilt from the same sources and its own `.sha256` is authoritative.
+`313c59ad661424c45bb8d5c83fd222c7b36589aca4433f7cc7cec5c6ee4cd2f9` for the final
+build of this source (earlier builds during the same day had other hashes). The
+CI package is rebuilt from the same sources and the `.sha256` attached to the
+release is the authoritative one.
 
 ### Fixed
 
