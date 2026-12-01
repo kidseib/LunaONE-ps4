@@ -4,47 +4,49 @@ Reference: [RafaelNGP/psbox-cloud-gaming](https://github.com/RafaelNGP/psbox-clo
 a working native PS4 cloud-gaming client. Read at source level for this
 comparison; every entry names the file examined and the decision taken.
 
-**Licensing.** PSBox is GPL-3.0-or-later (`cmake/ps4.toolchain.cmake` header),
-LunaONE is GPL-3.0-only. GPLv3 is one of the licenses PSBox offers, so a
-GPL-3.0-only combined work is permitted; the choices are compatible. Any copied
-or adapted code keeps its copyright notice and is recorded in
-`THIRD_PARTY_NOTICES.md`; PSBox's own dependencies (libdatachannel, libjuice,
-FFmpeg, Mbed TLS) are checked separately below and are not inherited by reading
-PSBox.
+## Notice and licensing
+
+PSBox is GPL-3.0-or-later. LunaONE is GPL-3.0-only. GPLv3 is one of the
+licenses PSBox offers, so using adapted portions under GPL-3.0 is permitted and
+the two choices are compatible. Adapted code keeps its notice:
+
+- `app/src/stream/Ps4VideoDecoder.cpp` - libSceVideodec2 ABI and the
+  create/query/decode sequence adapted from PSBox `src/media/hw_decoder_ps4.cpp`.
+  The file header states the origin and the license.
+- `cmake/PS4-openorbis.cmake` - the `alltypes.h` pthread-attribute correction,
+  credited to PSBox's `cmake/ps4.toolchain.cmake`.
+- `app/ps4/dns.c` - the 1 MB default thread stack, credited to PSBox's
+  `src/platform/ps4/platform_ps4.cpp`.
+
+Corresponding source: LunaONE publishes its complete source at
+`github.com/kidseib/LunaONE-ps4` (`ps4-port`), which is the GPL corresponding
+source for every packaged build; the release names the exact commit. No PSBox
+dependency is added to LunaONE's tree, so PSBox's own third-party notices
+(libdatachannel, libjuice, FFmpeg, Mbed TLS) are not inherited.
 
 | Area | PSBox (file) | LunaONE equivalent | Decision | Priority |
 | --- | --- | --- | --- | --- |
-| Toolchain, ABI patches | `cmake/ps4.toolchain.cmake`: rewrites `pthread_*attr_t` in OpenOrbis `alltypes.h` from `unsigned __attr` to `void *__attr` | `cmake/PS4-openorbis.cmake`, `app/ps4/ps4_abi.h` already corrects 32-bit `mode_t`/`struct stat` | **Adapted and shipped in alpha 9**: same idempotent rewrite at configure time. Same class of bug, same fix | done |
-| Compatibility headers | `ps4/compat` shims for missing sockets/poll symbols | `app/ps4/ps4_abi.h`, `app/ps4/dns.c`, direct libkernel calls | **Keep ours**: LunaONE does not need the shim set; borrow individual fallbacks only if a symbol is missing | low |
-| Native HTTP/Mbed TLS | `src/net/http.cpp` (37 KB): sockets + Mbed TLS, `setNoSigpipe`, bounded bodies, TLS session reuse, HTTP/1.1 keep-alive | `app/src/core/native_https.cpp` (31 KB): sockets + Mbed TLS 3.6.7, verify-required, `x-amzn-errortype`, `body:short`, chunked, redirect rules | **Keep ours as primary** (it is hardware-verified on this firmware and carries Amazon semantics). Adopt two PSBox ideas next: HTTP keep-alive for catalog bursts and TLS session reuse | high |
-| Pipe/socketpair limits | `ps4/patches/libjuice.patch`: `pipe()` is unusable, so libjuice's poll registry binds an optional UDP loopback socket with `bind_address = NULL` and caps the poll timeout at 50 ms | `native_https.cpp` never needs a pipe; curl 27 was traced to exactly this (`Curl_wakeup_init`) | **Reference only**: confirms the diagnosis. Any future WebRTC poll loop must cap its timeout and tolerate a missing interrupt socket | reference |
-| libdatachannel / libjuice | `ps4/patches/libdatachannel.patch`, `libjuice.patch` | LunaONE uses libpeer + Mbed TLS for DTLS/SRTP, not libdatachannel | **Not applicable**: patching a library we do not link would be a rewrite. The patches are a checklist if LunaONE ever moves to libdatachannel | n/a |
-| WebRTC transport | `src/stream/stream_session.cpp`, `h264_receiver.cpp`, `rtcp_reporter.cpp`, `wifi_filler.cpp` | `app/src/webrtc/luna_stream_session.cpp`, `third_party/libpeer` | **Keep ours** (Amazon signaling + SDP are ours); borrow `wifi_filler`/RTCP pacing ideas only after first playable stream | medium |
-| Hardware video decoder | `src/media/hw_decoder_ps4.cpp` (29 KB): `sceVideodec` H.264 path with explicit queue depth and DMA buffers | LunaONE has a software decoder path (`app/src/stream/SoftwareDecoder.hpp`) | **Adapt next**: the decoder API sequence (create → attribute → queue → output) is exactly what LunaONE needs for a hardware path; GPL-3.0-or-later, so either adapt with attribution or implement from the SDK headers | high (after playable stream) |
-| Audio output | `src/media/audio_out_ps4.cpp` (3.6 KB): `sceAudioOut`, 512-frame granularity, silence on underrun | `app/ps4/audio.hpp` uses `sceAudioOut` too | **Keep ours**, adopt the underrun-silence buffer sizing | low |
-| Controller input | `src/input/controller_ps4.cpp` (10 KB): `scePadReadState`, per-controller handles, deadzone | `app/ps4/input` (DualShock 4 verified in alpha 5) | **Keep ours**; PSBox's deadzone table is a small UX improvement | low |
-| Threads and stacks | `src/platform/ps4/platform_ps4.cpp`: wraps `pthread_create`, defaults new threads to a **1 MB** stack, tries libkernel `pthread_create` via `dlsym` before `scePthreadCreate` | LunaONE uses `std::thread` with the toolchain default throughout (`library_scene`, `SoftwareDecoder`, `luna_stream_session`, `audio`) | **Adapt next**: set an explicit 1 MB stack for worker threads, because the default is small on Orbis and decode/WebRTC threads are the largest stacks | high |
-| Rendering | PSBox draws with the same 720p/1080p video-out path | `app/ps4/render.*` uses `sceVideoOut` with a 720p text UI | **Keep ours** | n/a |
-| Connection recovery | `src/stream/stream_session.cpp` reconnect/backoff, `net_diag.cpp` counters | LunaONE has catalog/search retries; stream recovery is minimal | **Adapt medium term** | medium |
-| Packaging | `tools/ps4` scripts, PKG with SFO version | `app/ps4/package.sh`, `PkgTool.Core pkg_validate`, CI release pipeline | **Keep ours** (already automates release, checksum, commit id) | done |
+| Toolchain, ABI patches | `cmake/ps4.toolchain.cmake` rewrites `pthread_*attr_t` in OpenOrbis `alltypes.h` from `unsigned __attr` to `void *__attr` | `cmake/PS4-openorbis.cmake`; `app/ps4/ps4_abi.h` already corrects 32-bit `mode_t`/`struct stat` | **Implemented** (alpha 9): same idempotent rewrite at configure time | done |
+| Threads and stacks | `src/platform/ps4/platform_ps4.cpp` wraps `pthread_create`, defaulting new threads to a **1 MB** stack | `app/ps4/dns.c` `__wrap_pthread_create`, linked with `--wrap=pthread_create` | **Implemented**: every thread created without its own attributes - including libpeer's and FFmpeg's - gets 1 MB; explicit attributes are respected. CI confirms the link and package | done |
+| Hardware video decoder | `src/media/hw_decoder_ps4.cpp`: `sceVideodec2` compute queue, decoder memory, depth-2 pipeline, four profile/level presets, reset-and-wait-for-IDR | **New** `app/src/stream/Ps4VideoDecoder.cpp` behind `lunanx::video::VideoDecoder` (`Submit`/`TakeFrame`/`Backend`) selected by `CreateVideoDecoder(fps)` in `app/src/stream/VideoDecoder.cpp`; NV12 to RGBA through the existing sws path | **Implemented**: playback asks the factory, logs `decoder_selected backend=...`, and keeps `SoftwareDecoder` when sceVideodec2 cannot open. Sources are added to the PS4 target by the toolchain; libSceVideodec2 is linked only when the SDK ships it | done |
+| Stream recovery | `src/stream/stream_session.cpp` reconnect/backoff | `app/src/stream/ReconnectPolicy.hpp` (1/2/4/8/15 s, 5 attempts) applied in `app/ps4/playback.hpp` around a whole `LunaStreamSession`, so a re-created peer connection replaces the dead one | **Implemented**: user exit chord and audio failure still stop immediately; desktop drivers are unchanged | done |
+| Native HTTP/Mbed TLS | `src/net/http.cpp` (37 KB): sockets + Mbed TLS, `setNoSigpipe`, bounded bodies, TLS session reuse, keep-alive | `app/src/core/native_https.cpp` (31 KB): sockets + Mbed TLS 3.6.7, verify-required, `x-amzn-errortype`, `body:short`, chunked, redirect rules | **Keep ours as primary** (hardware-verified, carries Amazon semantics). Still worth adopting: HTTP keep-alive for catalog bursts and TLS session reuse | next |
+| Pipe/socketpair limits | `ps4/patches/libjuice.patch`: `pipe()` unusable, so libjuice binds an optional UDP loopback interrupt socket with `bind_address = NULL` and caps its poll at 50 ms | `native_https.cpp` never needs a pipe; curl 27 was traced to `Curl_wakeup_init` | **Reference only**: confirms the diagnosis. Any future poll loop must cap its timeout and tolerate a missing interrupt socket | reference |
+| libdatachannel / libjuice | `ps4/patches/libdatachannel.patch`, `libjuice.patch` | LunaONE uses libpeer + Mbed TLS for DTLS/SRTP | **Not applicable**: patching a library we do not link would be a rewrite | n/a |
+| WebRTC transport | `src/stream/stream_session.cpp`, `h264_receiver.cpp`, `rtcp_reporter.cpp`, `wifi_filler.cpp` | `app/src/webrtc/luna_stream_session.cpp`, `third_party/libpeer` | **Keep ours** (Amazon signaling is ours); borrow RTCP pacing ideas only after a playable stream | next |
+| Audio output | `src/media/audio_out_ps4.cpp`: `sceAudioOut`, 512-frame granularity, silence on underrun | `app/ps4/audio.hpp` uses `sceAudioOut` too | **Keep ours**, adopt the underrun-silence buffer sizing | low |
+| Controller input | `src/input/controller_ps4.cpp`: `scePadReadState`, deadzone | `app/ps4/controller.hpp` (DualShock 4 verified in alpha 5) | **Keep ours**; PSBox's deadzone table is a small UX improvement | low |
+| Rendering | 720p/1080p `sceVideoOut` path | `app/ps4/video_out.hpp` 720p BGRA text UI | **Keep ours** | n/a |
+| Compatibility headers | `ps4/compat` shims for missing socket/poll symbols | `app/ps4/ps4_abi.h`, `app/ps4/dns.c`, direct libkernel calls | **Keep ours**: no shim set needed; add a fallback only for a symbol that is actually missing | low |
+| Packaging | `tools/ps4`, PKG with SFO version | `app/ps4/package.sh`, `PkgTool.Core pkg_validate`, CI release pipeline | **Keep ours** | done |
 
-## What this comparison changed in alpha 9
+## Open items, in order
 
-- **Shipped:** the OpenOrbis pthread-attribute ABI correction in
-  `cmake/PS4-openorbis.cmake`, credited to PSBox.
-- **Shipped earlier in alpha 9:** native transport as the PS4 transport for
-  every call site, response fidelity (`x-amzn-errortype`, `body:short`, strict
-  chunked/redirect), native download and latency, self-check verdicts.
-- **Recorded, not yet implemented:** 1 MB worker-thread stacks; hardware H.264
-  decoder via `sceVideodec`; HTTP keep-alive/TLS session reuse; stream recovery
-  backoff. Each has a named PSBox file above and a LunaONE insertion point.
-
-## Reuse rules applied
-
-1. Platform behaviour is learned from PSBox; Amazon protocol code stays ours.
-2. Nothing Xbox-specific is imported: no endpoints, tokens, signaling or
-   session semantics.
-3. Adapted code keeps the upstream notice and is listed in
-   `THIRD_PARTY_NOTICES.md`.
-4. Certification (Sony) and GPL corresponding-source obligations are unaffected
-   because PSBox adds no new dependency to LunaONE's tree.
+1. Verify the hardware decoder on a console: the log lines are
+   `decoder_selected backend=sceVideodec2`, `decoder_hardware profile=... level=...`,
+   or `decoder_fallback reason=...` when it cannot open.
+2. HTTP keep-alive and TLS session reuse on the native transport (catalog bursts).
+3. Stream recovery backoff inside `LunaStreamSession` itself, so desktop drivers
+   inherit it too (this pass retries at the playback layer).
+4. Hardware decode of 10-bit content if a title ever negotiates it: the current
+   path converts NV12 only; P010 would need a second sws format.
