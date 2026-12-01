@@ -44,6 +44,9 @@ screen.
 - The failure detail now carries `mkdir=<PS4 kernel code> probe=<errno name>(n)
   at=<path> root_stat=<code or dir/mode>`, so ENOENT, EACCES and EROFS are
   distinguishable in one line.
+- The self-check has a line for every root it tried, including the ones it
+  cannot see: `usb /mnt/usb0: not visible: 0x80020002`. Alpha 6 printed nothing
+  at all for an invisible root, which is why this session had no USB line.
 - If the subdirectory cannot be created but the stick's **root** accepts a file,
   the log is written there instead of giving up. That recovers USB logging on
   mounts that refuse `mkdir` but accept writes.
@@ -99,15 +102,19 @@ overflowed. Alpha 6 could not tell those apart, and one of its own probes (a
   directly instead of by inference.
 - The boot probe is reduced to 1 MiB and 16 MiB, so a diagnostic build does not
   perturb the request it is measuring. If 1 MiB cannot be allocated at boot,
-  the app skips sign-in and opens the self-check immediately
+  the app draws an allocation-free screen saying so and offers the self-check
   (`event=heap_unusable`).
 - Every network step now reports its own `CURLcode`, HTTP status, SSL verify
   result, socket errno, primary IP, elapsed time and the first line of
-  libcurl's error buffer (redacted if it contains a URL).
-- `sceSysmoduleIsLoaded()` returns 0 when a module is loaded and a positive
-  value when it is not. The alpha 6 check was `< 0`, so a failed load of
-  `libSceRandom` passed silently and TLS started without entropy. Fixed in
-  `main.cpp` and re-checked by the self-check.
+  libcurl's error buffer (redacted if it contains a URL). The report keeps the
+  full line and the viewer wraps it, so the `err=` tail is never cut.
+- `sceSysmoduleIsLoaded()` is documented as returning 0 for a loaded module and
+  a negative error code otherwise, so alpha 6's `< 0` test *did* catch a
+  negative result — and its log reaching the device-code request proves the
+  random module was loaded on that console. What was wrong is narrower: the
+  test accepted a positive value and threw the code away. Alpha 7 treats any
+  non-zero result as a failure, logs the code, and the self-check prints it.
+  This is hardening, not the cause of the alpha 6 `curl 27`.
 
 #### Why not simply "reserve a big heap"?
 
@@ -167,9 +174,9 @@ once, at boot.
 1. Install `LunaONE-PS4-alpha.7.pkg`.
 2. Start LunaONE. On the first screen press **Square** (self-check). No account
    is used and no user data is changed.
-3. Let it finish (up to a minute on a slow network). Page 1 lists failures only;
-   **Cross** shows the next page of the full log, **Square** the previous,
-   **Triangle** reruns, **Circle** leaves.
+3. Let it finish (up to a minute on a slow network). Page 1 lists failures only
+   and says when more follow; **Cross** shows the next page of the full log,
+   **Square** the previous, **Triangle** reruns, **Circle** leaves.
 4. Photograph page 1 — that page alone answers most of the open questions.
 5. If a stick is visible, also send `LunaONE/ps4-runtime.log`; otherwise send
    `/data/lunaone-public/ps4-runtime.log` over FTP, or the photos.
@@ -182,7 +189,7 @@ once, at boot.
 | `malloc 16mb: unavailable` | The heap cannot reach the size a handshake needs; the flexible-memory ceiling is the fault. |
 | `mmap 64mb: EINVAL/ENOMEM` | `mmap` itself fails while `malloc` may still work: the pool or the syscall, not the allocator's bookkeeping. |
 | `stat abi ...` line | `ok` proves the 120-byte layout on your firmware; `FAIL` prints both structures. |
-| `stat /mnt: not visible: 0x80020002` | The title's sandbox has no `/mnt`; USB logging is impossible for this install and the fallbacks are the public log and the screen. |
+| `usb /mnt/usb0: not visible: 0x80020002` | The title's sandbox has no `/mnt`; USB logging is impossible for this install and the fallbacks are the public log and the screen. Alpha 6 printed nothing at all for an invisible root. |
 | `stat /data/lunaone: dir mode=0700 uid=1` | Expected. The same line for `/data/lunaone-public` should say `mode=0755`. |
 | `private dir write+read: ok` | The app can persist the Amazon token; the FTP failure was only cross-process access. |
 | `dns api.amazon.com: <ip> <ms>` | DNS works. `code=-3` is EAI_AGAIN (resolver timeout). |

@@ -60,8 +60,9 @@ filesystem access and directory creation with both `sceKernelStat` and libc
 the TLS stack, and finally the exact `https://api.amazon.com/auth/create/codepair`
 request that sign-in makes first. Each line carries the raw code (`CURLcode`,
 PS4 kernel code, errno name); the viewer pages with Cross and Square, reruns with
-Triangle and leaves with Circle, and draws entirely from memory. The analysis
-behind it is in [`docs/ALPHA7-FINDINGS.md`](../../docs/ALPHA7-FINDINGS.md).
+Triangle and leaves with Circle, wraps long lines instead of cutting them, and
+draws entirely from memory. The analysis behind it is in
+[`docs/ALPHA7-FINDINGS.md`](../../docs/ALPHA7-FINDINGS.md).
 
 ## Diagnostics
 
@@ -160,9 +161,11 @@ stick is inserted and shows the path it wrote.
   `mode_t` and is force-included into every translation unit of the PS4 build;
   `app_paths.cpp` asserts the 120-byte layout at compile time, and the
   self-check compares `sceKernelStat` with libc `stat` at runtime.
-- The random-module check is fixed: `sceSysmoduleIsLoaded` returns 0 when the
-  module is loaded, not a negative error, so alpha 6 could miss a failed load of
-  `libSceRandom` and start TLS without entropy.
+- The random-module check is tightened: `sceSysmoduleIsLoaded` documents 0 for
+  a loaded module and a negative code otherwise, so alpha 6's `< 0` did catch a
+  negative result (its log reaching the device-code request proves the module
+  loaded on that console), but it accepted a positive value and discarded the
+  code. Any non-zero result now stops boot, and the self-check prints it.
 - Two misleading reports are fixed: the USB reason now carries the `mkdir` code,
   the errno name and the root state, and the boot memory probe is small (1 MiB,
   16 MiB) so the diagnostic does not add pressure to the request it measures.
