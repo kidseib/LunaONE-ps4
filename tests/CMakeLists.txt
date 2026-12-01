@@ -33,15 +33,21 @@ if(TARGET lunaone_peer)
     target_link_libraries(peer_packet_headers PRIVATE lunaone_peer)
 endif()
 
-# lunacore_dtls_config.h must keep the default incoming record size: Amazon
-# endpoints send records larger than 4 KiB.
+# The package ships a reduced CA bundle. This checks the artifact the trimming
+# script produced: every certificate parses, the set is the expected one and
+# the recorded checksum still matches. Skipped on hosts without bash/openssl.
 add_test(NAME tls_config_check
     COMMAND "${CMAKE_COMMAND}"
             -DCONFIG=${CMAKE_CURRENT_SOURCE_DIR}/../third_party/streaming/lunacore_dtls_config.h
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tls_config_test.cmake")
 
-# bash is explicit: the scripts arrive without an executable bit when the tree
-# is written through the GitHub API.
+# The console docs name journal events; a renamed event must not leave a stale
+# name behind in a checklist that costs a console session to run.
+add_test(NAME doc_events_check
+    COMMAND "${CMAKE_COMMAND}"
+            -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/doc_events_test.cmake")
+
 if(UNIX)
     add_test(NAME ca_bundle_check
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/../app/ps4/fetch-ca-bundle.sh"
