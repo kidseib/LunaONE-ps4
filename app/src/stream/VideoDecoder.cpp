@@ -2,9 +2,11 @@
 #include "stream/VideoDecoder.hpp"
 
 #include "core/runtime_journal.hpp"
+#include "stream/AdaptiveVideoDecoder.hpp"
+#include "stream/SoftwareDecoder.hpp"
 
+#include <memory>
 #include <string>
-#include <utility>
 
 #if defined(__ORBIS__)
 #include "stream/Ps4VideoDecoder.hpp"
@@ -12,36 +14,19 @@
 
 namespace lunanx::video
 {
-namespace
-{
-// The software decoder predates the interface; this adapter keeps its code
-// untouched and still lets playback hold either backend.
-class SoftwareVideoDecoder final : public VideoDecoder
-{
-  public:
-    explicit SoftwareVideoDecoder(int fps) : decoder_(fps) {}
-    bool Submit(std::span<const std::uint8_t> bytes) override { return decoder_.Submit(bytes); }
-    std::shared_ptr<Frame> TakeFrame() override { return decoder_.TakeFrame(); }
-    const char* Backend() const override { return "software"; }
-
-  private:
-    SoftwareDecoder decoder_;
-};
-} // namespace
-
 std::unique_ptr<VideoDecoder> CreateVideoDecoder(int fps)
 {
 #if defined(__ORBIS__)
-    if (auto hardware = CreatePs4VideoDecoder(fps))
-    {
-        lunanx::LogRuntimeEvent("video", "decoder_selected", std::string("backend=") + hardware->Backend());
-        return hardware;
-    }
+    // Hardware first; AdaptiveVideoDecoder moves the live stream to software if
+    // sceVideodec2 stops producing pictures, and never moves back.
+    auto decoder = std::make_unique<AdaptiveVideoDecoder>(
+        CreatePs4VideoDecoder(fps), [fps] { return std::make_unique<SoftwareDecoder>(fps); });
+    lunanx::LogRuntimeEvent("video", "decoder_selected", std::string("backend=") + decoder->Backend());
+    return decoder;
+#else
+    auto decoder = std::make_unique<SoftwareDecoder>(fps);
+    lunanx::LogRuntimeEvent("video", "decoder_selected", std::string("backend=") + decoder->Backend());
+    return decoder;
 #endif
-    // Desktop default, and the PS4 fallback when sceVideodec2 cannot open the
-    // stream: a hardware failure must never leave the console with no picture.
-    auto software = std::make_unique<SoftwareVideoDecoder>(fps);
-    lunanx::LogRuntimeEvent("video", "decoder_selected", std::string("backend=") + software->Backend());
-    return software;
 }
 } // namespace lunanx::video

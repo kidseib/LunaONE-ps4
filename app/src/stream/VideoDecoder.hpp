@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
-#include "stream/SoftwareDecoder.hpp"
+#include "stream/VideoFrame.hpp"
 
 #include <memory>
 #include <span>
@@ -10,8 +10,8 @@ namespace lunanx::video
 {
 // What playback needs from a decoder. SoftwareDecoder and the PS4
 // libSceVideodec2 decoder both implement it, so the app can choose a backend at
-// run time and fall back without changing the playback code. Frame comes from
-// SoftwareDecoder.hpp: both paths hand back the same packed-RGBA picture.
+// run time, report the one actually decoding, and move a live stream off a
+// backend that has stopped producing pictures.
 class VideoDecoder
 {
   public:
@@ -24,12 +24,18 @@ class VideoDecoder
     // The newest decoded picture, or null when nothing new arrived.
     virtual std::shared_ptr<Frame> TakeFrame() = 0;
 
-    // "software" or "sceVideodec2": the backend actually in use, for the log.
+    // The backend currently decoding: "software" or "sceVideodec2".
     virtual const char* Backend() const = 0;
+
+    // Non-null when this backend can no longer be trusted to produce pictures
+    // (repeated decode errors, no output at all, a reset loop, a frame format
+    // the converter does not support). The caller must then finish the stream on
+    // another decoder. Software returns null: it either decodes or throws.
+    virtual const char* FailureReason() const { return nullptr; }
 };
 
-// PS4: the hardware decoder when sceVideodec2 opens, otherwise the FFmpeg
-// software decoder. Every other platform: the software decoder.
+// PS4: the hardware decoder while it is healthy, the FFmpeg decoder otherwise.
+// Every other platform: the software decoder.
 std::unique_ptr<VideoDecoder> CreateVideoDecoder(int fps);
 
 } // namespace lunanx::video
