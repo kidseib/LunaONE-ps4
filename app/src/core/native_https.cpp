@@ -3,18 +3,15 @@
 // Native HTTPS client: BSD sockets plus the Mbed TLS that is already linked
 // into the PS4 build. No libcurl, no multi handle, no wakeup pipe.
 //
-// Why this exists (alpha 7 console evidence): every libcurl transfer on the
-// target - including a plain TCP connect-only request - returned
-// CURLE_OUT_OF_MEMORY (27) with status 0, 0 ms elapsed, an empty error buffer
-// and no socket activity, while malloc(128 MB), mmap, DNS, TLS primitives and
-// the CA parse all succeeded. In curl 8.23.0 `curl_easy_perform` creates an
-// implicit multi handle and returns CURLE_OUT_OF_MEMORY when that creation
-// fails (lib/easy.c: "if(!multi) return CURLE_OUT_OF_MEMORY"), and
-// `Curl_multi_handle` fails on `Curl_wakeup_init()` - a pipe/socketpair it
-// needs for `curl_multi_wakeup`, which this application never calls.
-//
-// So the reported "out of memory" is an initialisation failure mapped to OOM,
-// not an allocation. This transport removes the dependency on that path.
+// Why this exists: every libcurl transfer on the target - including a plain TCP
+// connect-only request - returned CURLE_OUT_OF_MEMORY (27) with status 0, 0 ms
+// elapsed and no socket, while malloc(128 MB), mmap, DNS, the TLS primitives
+// and the CA parse all succeeded; `curl_multi_init()` also returns null there.
+// In curl 8.23.0 `curl_easy_perform` creates an implicit multi handle and
+// returns CURLE_OUT_OF_MEMORY when that fails (lib/easy.c), and it fails on
+// `Curl_wakeup_init()`, a pipe this application never needs. Alpha 8 hardware
+// evidence: this transport returned the real codepair (200, 415 bytes) with
+// certificate and host-name verification on.
 #include "core/native_https.hpp"
 
 #if defined(__ORBIS__) || defined(LUNACORE_NATIVE_HTTP_HOST_TEST)
@@ -69,6 +66,7 @@ struct RawResponse
     std::string body;
     std::string location;
     bool chunked = false;
+    std::string error_type;
 };
 
 std::string Lower(std::string text)
@@ -317,7 +315,8 @@ bool SendAll(int descriptor, const std::string& data,
 }
 
 bool ReceiveAll(int descriptor, std::string* out,
-                const Clock::time_point& deadline, std::string* error)
+                const Clock::time_point& deadline, std::string* error,
+                std::size_t limit)
 {
     char buffer[4096];
     for (;;)
@@ -326,7 +325,7 @@ bool ReceiveAll(int descriptor, std::string* out,
         if (count > 0)
         {
             out->append(buffer, static_cast<std::size_t>(count));
-            if (out->size() >= kMaximumBodyBytes)
+            if (out->size() >= limit)
                 return true;
             continue;
         }
@@ -431,14 +430,27 @@ bool ParseResponse(const std::string& raw, RawResponse* out, std::string* error)
             out->chunked = true;
         else if (name == "location")
             out->location = value;
+        else if (name == "x-amzn-errortype")
+            out->error_type = value;
     }
 
     std::string payload = raw.substr(header_end + 4);
     if (out->chunked)
         return DecodeChunked(payload, &out->body, error);
-    if (content_length >= 0 &&
-        static_cast<std::size_t>(content_length) < payload.size())
-        payload.resize(static_cast<std::size_t>(content_length));
+    if (content_length >= 0 && out->status != 204 && out->status != 304)
+    {
+        const std::size_t declared = static_cast<std::size_t>(content_length);
+        // A body cut short — by a closed peer, a deadline or the transport cap —
+        // used to be reported as success with the missing bytes silently
+        // clipped. The caller then parsed half a JSON document and blamed the
+        // protocol. A short body is a transport failure.
+        if (payload.size() < declared)
+        {
+            *error = "body:short";
+            return false;
+        }
+        payload.resize(declared);
+    }
     out->body = std::move(payload);
     return true;
 }
@@ -681,6 +693,24 @@ bool NativeHttpsAvailable()
     return true;
 }
 
+int NativeTcpLatencyMs(const std::string& url, long timeout_ms)
+{
+    ParsedUrl parsed;
+    if (!ParseUrl(url, &parsed))
+        return -1;
+    std::string ip;
+    std::string error;
+    const auto started = Clock::now();
+    const int descriptor =
+        ConnectTcp(parsed, std::max<long long>(250, timeout_ms), &ip, &error);
+    if (descriptor < 0)
+        return -1;
+    ::close(descriptor);
+    return static_cast<int>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            Clock::now() - started).count());
+}
+
 NativeHttpResult NativeHttpRequest(
     const std::string& method,
     const std::string& url,
@@ -688,12 +718,15 @@ NativeHttpResult NativeHttpRequest(
     const std::vector<std::string>& headers,
     const std::string& body,
     long timeout_seconds,
-    const std::string& ca_path)
+    const std::string& ca_path,
+    std::size_t max_body_bytes)
 {
     NativeHttpResult result;
     const auto started = Clock::now();
     const long long timeout_ms =
         std::max<long long>(1000, static_cast<long long>(timeout_seconds) * 1000);
+    const std::size_t body_limit =
+        max_body_bytes > 0 ? max_body_bytes : kMaximumBodyBytes;
 
     std::string current_url = url;
     std::string current_method = method;
@@ -785,7 +818,7 @@ NativeHttpResult NativeHttpRequest(
                     if (count > 0)
                     {
                         raw.append(buffer, static_cast<std::size_t>(count));
-                        if (raw.size() >= kMaximumBodyBytes)
+                        if (raw.size() >= body_limit)
                             break;
                         continue;
                     }
@@ -814,7 +847,7 @@ NativeHttpResult NativeHttpRequest(
         {
             sent = SendAll(descriptor, request, deadline, &error);
             if (sent)
-                sent = ReceiveAll(descriptor, &raw, deadline, &error);
+                sent = ReceiveAll(descriptor, &raw, deadline, &error, body_limit);
         }
         ::close(descriptor);
 
@@ -882,6 +915,7 @@ NativeHttpResult NativeHttpRequest(
         result.status = status;
         result.body = std::move(response_body);
         result.chunked = chunked;
+        result.error_type = std::move(response.error_type);
         break;
     }
 
@@ -902,6 +936,11 @@ bool NativeHttpsAvailable()
     return false;
 }
 
+int NativeTcpLatencyMs(const std::string&, long)
+{
+    return -1;
+}
+
 NativeHttpResult NativeHttpRequest(
     const std::string&,
     const std::string&,
@@ -909,7 +948,8 @@ NativeHttpResult NativeHttpRequest(
     const std::vector<std::string>&,
     const std::string&,
     long,
-    const std::string&)
+    const std::string&,
+    std::size_t)
 {
     NativeHttpResult result;
     result.error = "unsupported";
