@@ -554,7 +554,10 @@ struct TlsSession
     }
 };
 
-bool StartTls(TlsSession* session, int descriptor, const std::string& host,
+// |descriptor| is owned by the caller and outlives the session: the BIO
+// callbacks hold its address for every later read and write, so it must not be
+// a copy that dies when this function returns.
+bool StartTls(TlsSession* session, int* descriptor, const std::string& host,
               const std::string& ca_path, const Clock::time_point& deadline,
               std::string* error, int* handshake_ms, long* verify)
 {
@@ -616,7 +619,7 @@ bool StartTls(TlsSession* session, int descriptor, const std::string& host,
         *error = "tls_hostname:" + MbedError(named);
         return false;
     }
-    mbedtls_ssl_set_bio(&session->ssl, &descriptor, TlsSession::Send,
+    mbedtls_ssl_set_bio(&session->ssl, descriptor, TlsSession::Send,
                         TlsSession::Receive, nullptr);
 
     const auto started = Clock::now();
@@ -632,7 +635,7 @@ bool StartTls(TlsSession* session, int descriptor, const std::string& host,
             return false;
         }
         const bool for_write = step == MBEDTLS_ERR_SSL_WANT_WRITE;
-        if (WaitDescriptor(descriptor, for_write,
+        if (WaitDescriptor(*descriptor, for_write,
                            MillisecondsLeft(deadline)) != 1)
         {
             *error = "tls:timeout";
@@ -690,7 +693,7 @@ NativeHttpResult NativeHttpRequest(
 
         std::string error;
         std::string ip;
-        const int descriptor = ConnectTcp(parsed, timeout_ms, &ip, &error);
+        int descriptor = ConnectTcp(parsed, timeout_ms, &ip, &error);
         if (descriptor < 0)
         {
             result.error = error;
@@ -713,7 +716,7 @@ NativeHttpResult NativeHttpRequest(
         if (parsed.tls)
         {
             TlsSession session;
-            if (!StartTls(&session, descriptor, parsed.host, ca_path, deadline,
+            if (!StartTls(&session, &descriptor, parsed.host, ca_path, deadline,
                           &error, &result.handshake_ms, &result.verify))
             {
                 ::close(descriptor);
