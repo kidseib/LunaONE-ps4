@@ -3,150 +3,47 @@
 Every entry states what was verified and where. A package that has not run on a
 console is not "working"; it is "builds and validates".
 
-## alpha.8 — native HTTPS transport
+## alpha.9 — the application uses the verified transport
 
-Package `LunaONE-PS4-alpha.8.pkg`, built by CI from `ps4-port`; the `.sha256`
-next to it in the release identifies it. The alpha 7 hardware results (firmware
-14.02) and the reasoning are in `docs/ALPHA8-FINDINGS.md`.
+Package `LunaONE-PS4-alpha.9.pkg`, built by CI from `ps4-port`; the release
+names the exact source commit and ships it as `build-commit.txt`. Alpha 8's
+hardware results (firmware 14.020.001) are in `docs/ALPHA9-FINDINGS.md`.
 
 ### Fixed
 
-- **`curl 27` is not an allocation.** Every libcurl transfer - including a
-  connect-only socket test - returned `CURLE_OUT_OF_MEMORY`, status 0, in 0 ms,
-  with an empty error buffer, while `malloc` (128 MB), `mmap`, DNS, entropy, the
-  CA parse and 170 cipher suites all passed. In curl 8.23.0
-  `curl_easy_perform` returns that code when it cannot create its implicit multi
-  handle, and `Curl_multi_handle` fails on `Curl_wakeup_init()` - a pipe or
-  socketpair it needs for `curl_multi_wakeup`, which this application never
-  calls. The reported "out of memory" was an initialisation failure mapped to
-  OOM, before any socket existed.
-- **Sign-in has a transport that does not use libcurl.**
-  `app/src/core/native_https.cpp` speaks HTTPS over BSD sockets with the Mbed TLS
-  already in the package, with `MBEDTLS_SSL_VERIFY_REQUIRED` and host-name
-  verification against the shipped CA bundle. `HttpClient` keeps curl first and,
-  on the PS4 build, retries a failed request on the native transport, logging
-  `https_curl_failed_native_used` with both results.
-- **The readable log is really readable now.** Alpha 7 asked for `0755`/`0644`,
-  but both modes pass through the title's umask and a `077` umask produces
-  `0700`/`0600` - a directory no other process can enter, which is why FTP could
-  not see the file. The intended modes are applied with `sceKernelFchmod`, and
-  the file is verified by reopening it, checking mode and owner, and reading
-  journal lines back (the self-check line `public log file`). The 512 KiB
-  rotation recreates the file, so the new descriptor is `fchmod`-ed too.
-- **A redirect cannot downgrade or carry credentials.** The native transport
-  refuses an `https` to `http` redirect and drops `Authorization`/`Cookie` when
-  the host changes.
-- **A closed connection no longer ends the process.** Sockets are opened with
-  `SO_NOSIGPIPE` and written with `MSG_NOSIGNAL` where the platform defines it,
-  the PS4 crash mode GMCA's release notes record.
-
-### Added
-
-- Self-check lines that identify the failing curl initialisation on the console:
-  `pipe`, `socketpair af_unix`, `loopback tcp` (the three wakeup backends) and
-  `curl multi init` (the public call that returns null).
-- Self-check lines for the new transport, independent of libcurl:
-  `native tcp api.amazon.com:443` (raw socket), `native https api.amazon.com`
-  and `native amazon codepair` - the exact sign-in request.
+- **libcurl is no longer in the application's request path on PS4.** Hardware
+  showed `curl_multi_init()` returning null and every curl transfer failing
+  with 27 in 0 ms, while the native transport answered the real codepair (200,
+  415 bytes, `tls=0`). `HttpClient::Request` now returns the native response and
+  never calls `curl_easy_perform`; `Get`, `Post`, sign-in, registration polling,
+  token refresh, catalog, artwork and session creation all travel that path.
+  Desktop builds keep libcurl untouched.
+- **Native response fidelity.** `x-amzn-errortype` is preserved; a body shorter
+  than `Content-Length` is `body:short` rather than a successful partial JSON;
+  chunked and redirect handling stay strict; bodies are bounded per caller;
+  `DownloadToFile` and `MeasureTcpHandshakeLatencyMs` are implemented on the
+  native transport with a cancel check and no leftover file.
+- **The self-check stopped calling libcurl failures networking failures.**
+  `curl_multi_init`, the wakeup primitives, the transfers and the setopt codes
+  are informational when they fail and pass when they work; `transport native`
+  is printed first and `auth stages` names how far sign-in can go.
+- **`lines=` was a boolean.** The readable-log verifier printed
+  `has_journal_line ? 1 : 0`, which read as "one line" on a 13 KB file. It now
+  counts records over the whole 512 KiB cap, scans the entire file for URLs and
+  token fields, and reports `lines=` with `scanned=`.
 
 ### Unchanged on purpose
 
-- TLS verification is not relaxed anywhere: the native transport requires a
-  verified chain and a matching host name, and libcurl keeps
-  `CURLOPT_SSL_VERIFYPEER`/`VERIFYHOST` at 1/2.
-- `/data/lunaone` stays `0700`; nothing is deleted and no permission is widened.
+- Certificate and host-name verification stay mandatory in the native transport.
+- `/data/lunaone` stays `0700`; the public copy stays `0755`/`0644`, carries no
+  token, URL query or body, and nothing is deleted.
 - Streaming, decoding, audio and input are untouched.
 
 ### Verification
 
-- The native transport, compiled against Mbed TLS 3.6.7 (the packaged version)
-  and run on a Linux host, performed the live `create/codepair` request: HTTP
-  200 with a device code. `www.amazon.com` returned 200 over HTTPS and over
-  plain HTTP, and a certificate for another host was refused (`tls:-0x2700`).
-- PS4 cross-build, `pkg_validate` and the host suite run in CI.
-- **Not verified on a PS4.** The new self-check lines are the measurement.
+- Host: live codepair 200, HTTP/HTTPS 200, wrong-host certificate refused,
+  `body:short`/`parse:chunk`/`errtype` against a local server.
+- CI: host suite, PS4 cross-build, `pkg_validate`, package and checksum.
+- **Not verified on a PS4.**
 
-## alpha.7 — runtime diagnostics
-
-Package `LunaONE-PS4-alpha.7.pkg`, built by CI from `ps4-port`, with
-`LunaONE-PS4-alpha.7.pkg.sha256` next to it in the release. That checksum is the
-one to compare: it is generated from the uploaded package and both are also
-committed to `ps4-builds/builds/ps4-alpha.7/`. A local rebuild of the same
-sources is a different file (the packaging embeds a build time), so compare a
-local build against its own `.pkg.sha256`, not against the release's.
-
-### Fixed
-
-- **libc `struct stat` ABI.** OpenOrbis 0.5.4 declares a 32-bit `mode_t`, so its
-  `struct stat` is 128 bytes while the PS4 kernel fills in 120, and every field
-  after `st_mode` was read eight bytes late (`st_size` read `st_blocks`).
-  `app/ps4/ps4_abi.h` narrows `mode_t` and is force-included into every C and C++
-  translation unit of the PS4 build by `cmake/PS4-openorbis.cmake`.
-  `app_paths.cpp` asserts size 120 and the `st_uid`/`st_size` offsets at compile
-  time, and the self-check compares `sceKernelStat` with libc `stat` at runtime.
-- **The USB message.** Alpha 6 discarded the `mkdir` result and then labelled the
-  following `open` errno `read_only`. The detail now carries
-  `mkdir=<kernel code> probe=<errno name>(n) at=<path> root_stat=...`, a
-  non-existent path is no longer called read-only, and a mount that refuses
-  `mkdir` but accepts files gets the log at its root.
-- **`/data/lunaone` was the only log.** It stays `0700` because
-  `amazon_device.json` lives there. A second copy with the same redacted lines is
-  written to `/data/lunaone-public/ps4-runtime.log` (`0755`, files `0644`) with
-  the same 512 KiB rotation, so it can be read over FTP or by another title.
-- **Random-module check.** `sceSysmoduleIsLoaded` documents 0 for a loaded module
-  and a negative code otherwise, so alpha 6's `< 0` caught a negative result but
-  accepted a positive one and discarded the code. Any non-zero result now stops
-  boot and the code is logged.
-- **Boot memory probes.** Reduced to 1 MiB and 16 MiB so the diagnostic does not
-  add pressure to the request it measures. The full ladder is in the self-check.
-
-### Added
-
-- **Self-check before sign-in.** The first screen offers
-  `Square: run self-check`. It needs no Amazon account, no writable directory and
-  no reachable network, and it probes, in order: firmware, process, loaded
-  modules, network control; the allocator (256 × 4 KiB held at once, a
-  1/4/16/64/128 MiB `malloc` ladder, 1/16/64 MiB `mmap` with both ends touched,
-  an 8 MiB `std::vector`, a thread); filesystem access with both
-  `sceKernelStat` and libc `stat`, directory creation, a write/read/delete probe
-  in each LunaONE directory and on each visible stick, and the journal; DNS for
-  `api.amazon.com`, `www.amazon.com`, `luna.amazon.com`; a TCP connect to
-  `api.amazon.com:443`; plain HTTP; HTTPS to `www.amazon.com` and
-  `api.amazon.com` against the shipped trust store; the TLS stack (Mbed TLS
-  version, record sizes, `psa_crypto_init`, entropy, CA parse, cipher suites);
-  libcurl (version, features, `curl_easy_init`); and the exact
-  `https://api.amazon.com/auth/create/codepair` POST that sign-in makes first.
-- **Paginated viewer.** Page 1 lists failures only and says when more follow;
-  Cross/Square page, Triangle reruns, Circle leaves. It draws from memory and
-  wraps long lines, so the `err=`, `ip=` and `errno=` tails are never cut.
-- **Dead-heap screen.** If 1 MiB cannot be allocated at boot, a static screen
-  (no strings, no vectors) says so and offers the self-check before exiting.
-
-### Unchanged on purpose
-
-- No user data is deleted, no file or directory permission is widened, and TLS
-  verification is untouched (`CURLOPT_SSL_VERIFYPEER` and `VERIFYHOST` stay at
-  1/2, with the bundled CA file).
-- Nothing under `app/src/webrtc`, the decoder, the video path or the audio path
-  changed. This is a diagnostics release.
-
-### Verification
-
-- PS4 cross-build and `PkgTool.Core pkg_validate` pass; the host suite passes
-  (18 tests, including the log-mirror assertions for `ENOENT(2)` and `mkdir=`).
-- Compiled-in ABI assertions, checked with the pinned clang for both C and C++.
-- **Not verified on a PS4.** No part of alpha 7 has run on a console; the
-  self-check output is what would verify it.
-
-## alpha.6 — diagnostics build
-
-USB log mirror, boot diagnostics (firmware, IP, direct memory, TLS record sizes,
-curl backend, CA bundle), a reduced CA bundle (7 roots) and 4 KiB outgoing TLS
-records. Console result: sign-in failed at `create/codepair` with
-`CURLE_OUT_OF_MEMORY` (27), and the USB line read `read_only(2)`.
-
-## alpha.5 — first console run
-
-Boot, 720p text UI, `/data/lunaone`, DualShock 4 input, `sceNetInit`, NetCtl and
-`psa_crypto_init` verified on hardware. The first HTTPS request failed with
-`curl 27`.
+## alpha.8 — native HTTPS transport
