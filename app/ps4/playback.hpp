@@ -60,7 +60,7 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
     Audio audio(effective);
     lunanx::LogRuntimeEvent("ps4", "audio_ready", "enabled=" + std::to_string(effective.audio));
     // Hardware H.264 through sceVideodec2 when it opens, the FFmpeg path
-    // otherwise; decoder_selected names the backend actually in use.
+    // otherwise; decoder_selected and decoder_switch name the backend in use.
     auto decoder = lunanx::video::CreateVideoDecoder(effective.fps);
     lunanx::LogRuntimeEvent("ps4", "decoder_ready", std::string("backend=") + decoder->Backend());
 
@@ -166,10 +166,3 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
     }
 }
 }
-
-// The PS4 target compiles the media sources through this header instead of
-// listing them in CMakeLists.txt: only main.cpp includes playback.hpp, so the
-// definitions below are emitted once. PSBox's decoder is GPL-3.0-or-later and
-// its notice travels with Ps4VideoDecoder.cpp.
-#include "stream/VideoDecoder.cpp"
-#include "stream/Ps4VideoDecoder.cpp"

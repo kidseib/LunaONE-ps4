@@ -2,6 +2,7 @@
 #pragma once
 
 #include "stream/DecodeQueuePolicy.hpp"
+#include "stream/VideoDecoder.hpp"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -23,13 +24,7 @@ extern "C" {
 
 namespace lunanx::video
 {
-struct Frame
-{
-    int width{}, height{};
-    std::vector<std::uint8_t> pixels;
-};
-
-class SoftwareDecoder
+class SoftwareDecoder final : public VideoDecoder
 {
     using Clock = std::chrono::steady_clock;
 
@@ -63,7 +58,7 @@ class SoftwareDecoder
         Release();
     }
 
-    bool Submit(std::span<const std::uint8_t> bytes)
+    bool Submit(std::span<const std::uint8_t> bytes) override
     {
         const auto now = Clock::now();
         std::lock_guard lock(mutex_);
@@ -82,11 +77,13 @@ class SoftwareDecoder
         return true;
     }
 
-    std::shared_ptr<Frame> TakeFrame()
+    std::shared_ptr<Frame> TakeFrame() override
     {
         std::lock_guard lock(mutex_);
         return std::exchange(latest_, {});
     }
+
+    const char* Backend() const override { return "software"; }
 
   private:
     struct Unit
