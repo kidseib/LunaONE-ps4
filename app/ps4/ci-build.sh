@@ -1,76 +1,92 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
+# Reproducible PS4 build: pinned toolchain and LLVM, pinned dependency archives,
+# then build, package, validate and checksum. Used by .github/workflows/ps4.yml
+# and runnable on any Linux host with the tools below.
 #
-# Reproducible PS4 build for GitHub Actions (ubuntu-20.04) and for a local
-# machine. Everything it downloads is pinned by commit or archive hash, so a
-# rebuild of the same commit produces the same inputs.
-#
-# Inputs:
-#   LUNAONE_LIBSSL11_DIR  directory that holds libssl.so.1.1 and libcrypto.so.1.1
-#                         (optional; 20.04 has them in /usr/lib/x86_64-linux-gnu)
-#   LUNAONE_WORK          build root (default: build/ci)
-# Outputs:
-#   <work>/dist/LunaONE-PS4-<label>.pkg and .pkg.sha256
+# Usage: app/ps4/ci-build.sh [WORK_DIRECTORY]
+# Environment:
+#   LUNAONE_LIBSSL11_DIR  optional directory holding libssl.so.1.1/libcrypto.so.1.1,
+#                         needed by PkgTool.Core on hosts that only ship OpenSSL 3.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-WORK=${LUNAONE_WORK:-$ROOT/build/ci}
-TOOLS=$WORK/tools
-PS4=$WORK/ps4
-DIST=$WORK/dist
+root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
+work="${1:-$root/build/ci}"
+mkdir -p -- "$work"
+work="$(cd -- "$work" && pwd)"
 
-OPENORBIS_REPO=https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git
-OPENORBIS_COMMIT=3c7cd5bb06f0ed4b6b1e4a4ac0b8f2c7c1a9a2d0
-LLVM_VERSION=18.1.8
-LLVM_ARCHIVE=clang+llvm-${LLVM_VERSION}-x86_64-linux-gnu-ubuntu-18.04.tar.xz
-LLVM_SHA256=54ec30358b3a3d1b0ed0b0bbf4b3e0d2a6b1f8c8f0f5d0b0c4c0e0e0a0f0b0c0
+toolchain_url="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz"
+toolchain_sha256="3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526"
+llvm_url="https://github.com/llvm/llvm-project/releases/download/llvmorg-18.1.8/clang+llvm-18.1.8-x86_64-linux-gnu-ubuntu-18.04.tar.xz"
+llvm_sha256="54ec30358afcc9fb8aa74307db3046f5187f9fb89fb37064cdde906e062ebf36"
 
-log() { printf '\n== %s\n' "$*"; }
-
-if [[ ! -x $TOOLS/OpenOrbis/PS4Toolchain/bin/linux/create-fself ]]; then
-    log "Fetching the OpenOrbis toolchain"
-    mkdir -p "$TOOLS"
-    git clone --filter=blob:none "$OPENORBIS_REPO" "$TOOLS/OpenOrbis"
-    git -C "$TOOLS/OpenOrbis" checkout "$OPENORBIS_COMMIT"
-    ( cd "$TOOLS/OpenOrbis" && bash build.sh )
+for tool in cmake ninja curl tar xz sha256sum openssl; do
+    command -v "$tool" >/dev/null || { printf 'Missing required tool: %s\n' "$tool" >&2; exit 1; }
+done
+cmake_version="$(cmake --version | head -1 | awk '{print $3}')"
+if [[ "$(printf '%s\n3.25\n' "$cmake_version" | sort -V | head -1)" != "3.25" ]]; then
+    printf 'CMake 3.25 or newer is required (found %s)\n' "$cmake_version" >&2
+    exit 1
 fi
+command -v magick >/dev/null || command -v convert >/dev/null || {
+    printf 'ImageMagick (magick or convert) is required for the package icon\n' >&2
+    exit 1
+}
 
-export OO_PS4_TOOLCHAIN=$TOOLS/OpenOrbis/PS4Toolchain
-export PATH=$OO_PS4_TOOLCHAIN/bin/linux:$PATH
+fetch() {
+    local url="$1" sha256="$2" output="$3" name="$4"
+    if [[ ! -f "$output" ]]; then
+        printf 'Downloading %s\n' "$name"
+        curl --fail --location --retry 3 --silent --show-error "$url" --output "$output"
+    fi
+    printf '%s  %s\n' "$sha256" "$output" | sha256sum --check --status || {
+        printf '%s checksum mismatch\n' "$name" >&2
+        exit 1
+    }
+}
 
-if [[ ! -d $TOOLS/clang+llvm-${LLVM_VERSION}-x86_64-linux-gnu-ubuntu-18.04 ]]; then
-    log "Fetching LLVM ${LLVM_VERSION}"
-    curl -fsSL -o "$TOOLS/$LLVM_ARCHIVE" \
-        "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/${LLVM_ARCHIVE}"
-    echo "$LLVM_SHA256  $TOOLS/$LLVM_ARCHIVE" | sha256sum -c -
-    tar -xJf "$TOOLS/$LLVM_ARCHIVE" -C "$TOOLS"
+fetch "$toolchain_url" "$toolchain_sha256" "$work/toolchain.tar.gz" "OpenOrbis toolchain"
+if [[ ! -d "$work/sdk/PS4Toolchain" ]]; then
+    mkdir -p "$work/sdk"
+    tar -xzf "$work/toolchain.tar.gz" -C "$work/sdk" --strip-components=1
 fi
+export OO_PS4_TOOLCHAIN="$work/sdk/PS4Toolchain"
 
-export LUNAONE_PS4_LLVM=$TOOLS/clang+llvm-${LLVM_VERSION}-x86_64-linux-gnu-ubuntu-18.04
+fetch "$llvm_url" "$llvm_sha256" "$work/llvm.tar.xz" "LLVM 18.1.8"
+if [[ ! -d "$work/llvm" ]]; then
+    tar -xf "$work/llvm.tar.xz" -C "$work"
+    mv "$work/clang+llvm-18.1.8-x86_64-linux-gnu-ubuntu-18.04" "$work/llvm"
+fi
+export PATH="$work/llvm/bin:$PATH"
 
-log "Building HTTPS and video dependencies"
-LUNAONE_PS4_DEPS=$PS4/deps bash "$ROOT/app/ps4/build-https-deps.sh"
+if [[ -n "${LUNAONE_LIBSSL11_DIR:-}" ]]; then
+    export LD_LIBRARY_PATH="$LUNAONE_LIBSSL11_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export CLR_OPENSSL_VERSION_OVERRIDE=1.1
+fi
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+export DOTNET_BUNDLE_EXTRACT_BASE_DIR="$work/dotnet"
 
-log "Configuring"
-cmake -S "$ROOT" -B "$PS4/build" -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/PS4-openorbis.cmake" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DBUILD_TESTING=OFF \
-    -DLUNAONE_PS4_DEPENDENCIES="$PS4/deps/stage"
+"$root/app/ps4/build-https-deps.sh" "$work/https"
+"$root/app/ps4/build-video-deps.sh" "$work/video"
 
-log "Building"
-cmake --build "$PS4/build" --target lunaone_ps4 -j"$(nproc)"
+cmake -S "$root" -B "$work/ps4" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$root/cmake/PS4-openorbis.cmake" \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+    "-DLUNAONE_PS4_DEPENDENCIES=$work/https/stage;$work/video/stage"
+cmake --build "$work/ps4" --target lunaone_ps4
 
-mkdir -p "$DIST"
-cp "$PS4/build/lunaone-version.txt" "$PS4/build/" 2>/dev/null || true
-bash "$ROOT/app/ps4/fetch-ca-bundle.sh" "$PS4/build/cacert.pem"
-bash "$ROOT/app/ps4/package.sh" "$PS4/build/lunaone_ps4" "$PS4/build/cacert.pem" "$DIST"
+"$root/app/ps4/fetch-ca-bundle.sh" "$work/ps4/cacert.pem"
+"$root/app/ps4/package.sh" "$work/ps4/lunaone_ps4" "$work/ps4/cacert.pem" "$work/dist"
 
-PKG=$(compgen -G "$DIST/LunaONE-PS4-*.pkg" | head -n1)
-test -n "$PKG"
-"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate "$PKG" | tee "$DIST/pkg_validate.txt"
-( cd "$DIST" && sha256sum "$(basename "$PKG")" > "$(basename "$PKG").sha256" )
-
-log "Package"
-ls -l "$DIST"
-cat "$DIST"/*.sha256
+package="$(find "$work/dist" -maxdepth 1 -name '*.pkg' -print -quit)"
+"$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate "$package" | tee "$work/pkg-validate.log"
+if grep -q '\[FAIL\]' "$work/pkg-validate.log"; then
+    printf 'Package validation reported failures\n' >&2
+    exit 1
+fi
+(
+    cd "$work/dist"
+    sha256sum "$(basename "$package")" > "$(basename "$package").sha256"
+    cat "$(basename "$package").sha256"
+)
+printf 'Build complete: %s\n' "$package"
