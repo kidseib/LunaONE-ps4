@@ -15,11 +15,59 @@ LUNANX_SOURCE_ORIGIN(u23c239828debbf16bc21, "23c239828debbf16bc21")
 #include <unistd.h>
 #endif
 
+#ifdef __ORBIS__
+#include <orbis/libkernel.h>
+#include <cstddef>
+#include <cstdint>
+#include <fcntl.h>
+#endif
+
 namespace lunanx
 {
 namespace
 {
 namespace fs = std::filesystem;
+
+#ifdef __ORBIS__
+// OpenOrbis 0.5.4 aliases OrbisKernelStat to its libc struct stat, which
+// declares a wider mode field than the PS4 kernel. Read the native prefix.
+struct alignas(8) Ps4DirectoryStat
+{
+    std::uint32_t device;
+    std::uint32_t inode;
+    std::uint16_t mode;
+    std::uint16_t links;
+    std::uint32_t owner;
+    std::byte reserved[104];
+};
+static_assert(offsetof(Ps4DirectoryStat, owner) == 12 && sizeof(Ps4DirectoryStat) == 120);
+
+void PreparePs4Storage(const char* path)
+{
+    const int result = sceKernelMkdir(path, 0700);
+    if (result < 0 && result != static_cast<int>(ORBIS_KERNEL_ERROR_EEXIST))
+        throw std::runtime_error("Could not create the LunaONE data directory");
+
+    const int fd = sceKernelOpen(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
+    if (fd < 0)
+        throw std::runtime_error("Could not open the LunaONE data directory");
+
+    Ps4DirectoryStat info{};
+    auto* native_stat = reinterpret_cast<OrbisKernelStat*>(&info);
+    int status = sceKernelFstat(fd, native_stat);
+    if (status == 0 && S_ISDIR(info.mode) && info.owner == geteuid() && (info.mode & 0777) != 0700)
+    {
+        status = sceKernelFchmod(fd, 0700);
+        if (status == 0)
+            status = sceKernelFstat(fd, native_stat);
+    }
+    sceKernelClose(fd);
+    if (status != 0)
+        throw std::runtime_error("Could not check or repair LunaONE storage permissions");
+    if (!S_ISDIR(info.mode) || info.owner != geteuid() || (info.mode & 0777) != 0700)
+        throw std::runtime_error("LunaONE storage ownership or permissions are invalid");
+}
+#endif
 
 fs::path DataDirectory(const fs::path& parent)
 {
@@ -73,6 +121,8 @@ void PrepareAppStorage()
     const fs::path path(AppHomePath());
 #ifdef _WIN32
     fs::create_directories(path);
+#elif defined(__ORBIS__)
+    PreparePs4Storage(path.c_str());
 #else
     fs::create_directories(path.parent_path());
     if (mkdir(path.c_str(), 0700) != 0 && errno != EEXIST)

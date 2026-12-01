@@ -257,7 +257,7 @@ if(LUNAONE_PS4)
     target_include_directories(lunaone_ps4 PRIVATE "${LUNAONE_PS4_FFMPEG_INCLUDE}")
     target_link_libraries(lunaone_ps4 PRIVATE LunaONE::Stream opus CURL::libcurl mbedtls mbedx509 mbedcrypto
         "${LUNAONE_PS4_AVCODEC}" "${LUNAONE_PS4_SWSCALE}" "${LUNAONE_PS4_AVUTIL}"
-        SceSysmodule SceRandom SceNetCtl SceVideoOut SceAudioOut ScePad SceUserService)
+        SceSysmodule SceRandom SceNetCtl SceSystemService SceVideoOut SceAudioOut ScePad SceUserService)
 endif()
 
 if(LUNACORE_BUILD_ANDROID_APP)

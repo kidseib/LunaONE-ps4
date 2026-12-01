@@ -10,6 +10,7 @@
 #include <orbis/Net.h>
 #include <orbis/NetCtl.h>
 #include <orbis/Sysmodule.h>
+#include <orbis/SystemService.h>
 #include <curl/curl.h>
 
 #include <cstdlib>
@@ -25,6 +26,14 @@ using namespace std::chrono_literals;
 using namespace lunanx::input;
 using namespace lunanx::luna;
 using namespace lunaone::ps4;
+
+[[noreturn]] void ExitTitle()
+{
+    sceSystemServiceLoadExec("exit", nullptr);
+    // The system can finish closing the title asynchronously.
+    std::this_thread::sleep_for(10s);
+    std::_Exit(EXIT_SUCCESS);
+}
 
 void Screen(VideoOut& display, std::initializer_list<std::string_view> lines)
 {
@@ -183,7 +192,7 @@ void Run(VideoOut& display, Controller& controller)
 int main()
 {
     VideoOut display;
-    if (!display.Open()) return 1;
+    if (!display.Open()) ExitTitle();
     Controller controller;
     std::uint32_t user_service_priority = 0x2ff;
     const int user = sceUserServiceInitialize(&user_service_priority);
@@ -192,7 +201,7 @@ int main()
     {
         Screen(display, {"LunaONE", "Couldn't open the DualShock 4 controller"});
         std::this_thread::sleep_for(4s);
-        return 1;
+        ExitTitle();
     }
 
     try
@@ -223,6 +232,7 @@ int main()
     {
         Screen(display, {"LunaONE", error.what(), "Circle: exit"});
         WaitForBack(controller);
-        return 1;
+        ExitTitle();
     }
+    ExitTitle();
 }
