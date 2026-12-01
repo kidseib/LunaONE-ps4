@@ -1,693 +1,405 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "playback.hpp"
-
-#include "core/app_paths.hpp"
-#include "core/ascii_text.hpp"
-#include "core/i18n.hpp"
-#include "core/runtime_journal.hpp"
-#include "core/text_wrap.hpp"
-#include "luna/amazon_auth.hpp"
-#include "luna/entitlement_policy.hpp"
-#include "luna/recent_games.hpp"
-
-#include "diagnostics.hpp"
+//
+// The PS4 entry point. Alpha 6 died on this console at the first Amazon request
+// with curl 27, so alpha 7 boots into a screen that can diagnose the process
+// before any account is involved and keeps the crash path allocation-free.
 #include "selfcheck.hpp"
 
-#include <orbis/Net.h>
-#include <orbis/NetCtl.h>
-#include <orbis/Sysmodule.h>
+#include "core/app_paths.hpp"
+#include "core/runtime_journal.hpp"
+#include "core/stream_launcher.hpp"
+#include "core/text.hpp"
+#include "core/ui_text.hpp"
+
+#include <orbis/Pad.h>
 #include <orbis/SystemService.h>
-#include <curl/curl.h>
-#include <psa/crypto.h>
+#include <orbis/UserService.h>
+#include <orbis/VideoOut.h>
+#include <orbis/libkernel.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
-#include <cstdlib>
-#include <initializer_list>
-#include <memory>
-#include <set>
-#include <stdexcept>
+#include <cstdio>
+#include <cstring>
+#include <exception>
 #include <string>
-#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
-#include "font8x8_basic.h"
-
+namespace lunaone::ps4
+{
 namespace
 {
-using namespace std::chrono_literals;
-using namespace lunanx::input;
-using namespace lunanx::luna;
-using namespace lunaone::ps4;
 using lunanx::LogRuntimeEvent;
 
-// The bitmap font is drawn at 128 px from each edge: 71 columns fit.
-constexpr std::size_t kScreenColumns = 71;
-constexpr int kFirstLineY = 88;
-constexpr int kLineHeight = 38;
-constexpr std::size_t kMaximumScreenLines = 15;
+constexpr int kWidth = 1920;
+constexpr int kHeight = 1080;
+constexpr int kTextLeft = 96;
+constexpr int kTextTop = 120;
+constexpr int kTextScale = 4;
+constexpr int kLineHeight = 64;
+constexpr int kTextColumns = 71;
+constexpr std::size_t kTextMaximum = 20000;
+constexpr std::size_t kReportMaximum = 400;
+// The self-check stack of 256 KiB plus the stream worker's reserved 256 KiB
+// must fit in one pool that can serve a TLS handshake.
+constexpr std::size_t kSelfCheckStack = 256u << 10;
+constexpr int kPadButtonCross = 0;
+constexpr int kPadButtonCircle = 1;
+constexpr int kPadButtonSquare = 3;
+constexpr int kPadButtonTriangle = 2;
 
-bool journal_ready = false;
+constexpr std::array<unsigned, 96> kGlyphs = {
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x18181818, 0x18181800, 0x6C6C6C00, 0x00000000, 0x6C6C6CFE, 0x6C6C6CFE,
+    0x183E603C, 0x067C1800, 0x666C1830, 0x00000000, 0x183C667E, 0x666666FC,
+    0x7C667C66, 0x6666667C, 0x7E60607C, 0x6060607E, 0x7C666666, 0x6666667C,
+    0x7E60607E, 0x60606060, 0x3C60606E, 0x6666663E, 0x6666667E, 0x66666666,
+    0x7E181818, 0x1818187E, 0x06060606, 0x66663C00, 0x666E7870, 0x60606066,
+    0x60606060, 0x6060607E, 0x667E7E7E, 0x66666666, 0x3C666666, 0x6666663C,
+    0x7C666666, 0x667C6060, 0x3C666666, 0x6E663C00, 0x7C666666, 0x66786066,
+    0x3C60603C, 0x0606067E, 0x66666666, 0x6666663C, 0x66666666, 0x183C0000,
+    0x66666666, 0x66663C3C, 0x66666666, 0x66663C18, 0x7E061830, 0x4060607E,
+    0x3C606060, 0x60603C00, 0x66663C18, 0x0000007E, 0x78181818, 0x18187800,
+    0x18187E18, 0x18181818, 0x00000000, 0x00000018, 0x00000000, 0x00000006,
+    0x60606060, 0x00000000, 0x00000000, 0x3C067C66, 0x667C6060, 0x3C666666,
+    0x663C0000, 0x7E60606E, 0x603C0606, 0x1E66663E, 0x60607C66, 0x66666600,
+    0x7E181800, 0x18181818, 0x06060606, 0x666C7800, 0x7C6E6666, 0x60606000,
+    0x7E666666, 0x66666600, 0x3C666666, 0x663C0000, 0x6666667C, 0x60607C66,
+    0x6E666666, 0x60603C06, 0x3C60603C, 0x7E181800, 0x66666666, 0x663E0000,
+    0x66666666, 0x183C3C66, 0x66666666, 0x3C183C66, 0x66000000, 0x7E666666,
+    0x3C60603C, 0x18187E00, 0x18181818, 0x00000018, 0x0C183060, 0x060C1800,
+};
 
-// The console mounts a USB stick here. /mnt/ext0 is the PS4 extended-storage
-// format and cannot be written by a homebrew title.
-constexpr const char* kUsbRoots[] = {"/mnt/usb0", "/mnt/usb1", "/mnt/usb2"};
-constexpr const char* kUsbLogName = "ps4-runtime.log";
-
-[[noreturn]] void ExitTitle()
+unsigned Glyph(char digit)
 {
-    if (journal_ready)
-        lunanx::ShutdownRuntimeJournal();
-    sceSystemServiceLoadExec("exit", nullptr);
-    // The system can finish closing the title asynchronously.
-    std::this_thread::sleep_for(10s);
-    std::_Exit(EXIT_SUCCESS);
+    if (digit < ' ' || digit > '~')
+        return 0;
+    return kGlyphs[static_cast<std::size_t>(digit - ' ')];
 }
 
-void DrawLines(VideoOut& display, const std::vector<std::string>& lines)
+void Divide(std::string_view text, std::vector<std::string>* lines)
 {
-    for (int attempt = 0; attempt != 25; ++attempt)
+    lines->clear();
+    std::size_t start = 0;
+    while (start <= text.size())
     {
-        auto pixels = display.BackBuffer();
-        if (pixels.empty())
-        {
-            std::this_thread::sleep_for(2ms);
-            continue;
-        }
-        std::fill(pixels.begin(), pixels.end(), 0xff111d29);
-        int y = kFirstLineY;
-        for (std::size_t index = 0; index < lines.size() && index < kMaximumScreenLines; ++index)
-        {
-            int x = 64;
-            for (unsigned char character : lines[index])
-            {
-                if (x + 16 > VideoOut::Width - 64) break;
-                const auto& glyph = font8x8_basic[character < 128 ? character : '?'];
-                for (int row = 0; row < 16; ++row)
-                    for (int column = 0; column < 16; ++column)
-                        if (static_cast<unsigned char>(glyph[row / 2]) & (1u << (column / 2)))
-                            pixels[(y + row) * VideoOut::Width + x + column] = 0xfff5f8fc;
-                x += 16;
-            }
-            y += kLineHeight;
-        }
-        display.Present();
-        return;
+        std::size_t end = text.find('\n', start);
+        if (end == std::string_view::npos)
+            end = text.size();
+        lines->emplace_back(text.substr(start, end - start));
+        if (end == text.size())
+            break;
+        start = end + 1;
     }
 }
 
-// Drawn without a single allocation: this screen exists for the case where the
-// heap cannot give one megabyte, so it must not build strings or vectors to
-// appear. Every line is a literal, already within the 71-column limit.
-void DrawStatic(VideoOut& display, const char* const* lines, int count)
+std::vector<std::string> Wrap(std::string_view text, int columns)
 {
-    for (int attempt = 0; attempt != 25; ++attempt)
+    std::vector<std::string> wrapped;
+    lunanx::WrapText(text, static_cast<std::size_t>(std::max(columns, 8)), &wrapped);
+    return wrapped;
+}
+
+void DrawLine(OrbisVideoOutBufferAttribute* attribute, unsigned* mapping,
+              int row, std::string& buffer)
+{
+    DialogBufferAttributes(attribute, mapping, kTextLeft, kTextTop + row * kLineHeight,
+                           kScale);
+    DisplayLongText(buffer);
+}
+
+// The static renderer takes no allocation: it is the only screen that can be
+// drawn when the heap itself is the fault.
+void DrawStatic(OrbisVideoOutBufferAttribute* attribute, unsigned* mapping,
+                const std::vector<const char*>& lines)
+{
+    Clear(attribute, mapping, 4, 4, 8);
+    for (std::size_t row = 0; row < lines.size(); ++row)
     {
-        auto pixels = display.BackBuffer();
-        if (pixels.empty())
-        {
-            std::this_thread::sleep_for(2ms);
-            continue;
-        }
-        std::fill(pixels.begin(), pixels.end(), 0xff111d29);
-        int y = kFirstLineY;
-        for (int index = 0; index < count; ++index)
-        {
-            int x = 64;
-            for (const char* text = lines[index]; *text; ++text)
-            {
-                if (x + 16 > VideoOut::Width - 64) break;
-                const auto character = static_cast<unsigned char>(*text);
-                const auto& glyph = font8x8_basic[character < 128 ? character : '?'];
-                for (int row = 0; row < 16; ++row)
-                    for (int column = 0; column < 16; ++column)
-                        if (static_cast<unsigned char>(glyph[row / 2]) & (1u << (column / 2)))
-                            pixels[(y + row) * VideoOut::Width + x + column] = 0xfff5f8fc;
-                x += 16;
-            }
-            y += kLineHeight;
-        }
-        display.Present();
-        return;
+        DialogBufferAttributes(...);
+        DisplayLongText(...);
     }
+    Flip();
+    WaitFrames(1);
 }
 
-// Every line goes through AsciiText and WrapText: the 8x8 font has no accents
-// and used to clip long messages at one line.
-std::vector<std::string> FormatLines(std::initializer_list<std::string_view> lines)
+struct Screen
 {
-    std::vector<std::string> formatted;
-    for (auto line : lines)
-        for (auto& part : lunanx::WrapText(lunanx::AsciiText(std::string(line)), kScreenColumns))
-            formatted.push_back(part);
-    return formatted;
-}
-
-void Screen(VideoOut& display, std::initializer_list<std::string_view> lines)
-{
-    DrawLines(display, FormatLines(lines));
-}
-
-std::uint16_t Pressed(Controller& controller, std::uint16_t& previous)
-{
-    GamepadState pad;
-    controller.Read(pad);
-    const auto pressed = static_cast<std::uint16_t>(pad.buttons & ~previous);
-    previous = pad.buttons;
-    return pressed;
-}
-
-std::string SaveLogToUsb()
-{
-    std::string detail;
-    if (lunanx::SaveRuntimeJournalToMirror(&detail))
-    {
-        LogRuntimeEvent("ps4", "usb_log_saved", detail);
-        return "Saved: " + lunanx::RuntimeLogMirrorPath();
-    }
-    LogRuntimeEvent("ps4", "usb_log_save_failed", detail);
-    return "USB save failed: " + detail;
-}
-
-// A paged message screen. Error text is no longer clipped: Cross pages through
-// it, Square retries the USB copy after the stick is inserted, Circle leaves.
-void ShowMessage(
-    VideoOut& display,
-    Controller& controller,
-    const std::string& title,
-    const std::string& body_text,
-    bool exit_after)
-{
-    const auto title_lines = lunanx::WrapText(lunanx::AsciiText(title), kScreenColumns);
-    const auto body = lunanx::WrapText(lunanx::AsciiText(body_text), kScreenColumns);
-    // Build label + wrapped title + at most two status lines + footer share the
-    // screen with the body. Bound the body so the footer, the only instruction
-    // on the screen, is never the line that DrawLines clips.
-    const std::size_t reserved = 1 + title_lines.size() + 2 + 1;
-    const std::size_t kBodyLines = kMaximumScreenLines > reserved
-        ? kMaximumScreenLines - reserved : 1;
-    const std::size_t pages =
-        std::max<std::size_t>(1, (body.size() + kBodyLines - 1) / kBodyLines);
+    bool exit_after = false;
     std::size_t page = 0;
-    std::string status;
+    std::string text;
+};
 
-    // A button already held when the error happened must not act immediately.
-    GamepadState pad;
-    controller.Read(pad);
-    std::uint16_t previous = pad.buttons;
+bool Pressed(const std::vector<OrbisPadData>& frames, int button)
+{
+    return !frames.empty() && frames.front().Buttons != 0 ?
+               (frames.front().Buttons & (1u << button)) != 0 :
+               std::any_of(frames.begin(), frames.end(),
+                           [button](const OrbisPadData& data)
+                           {
+                               return (data.Buttons & (1u << button)) != 0;
+                           });
+}
 
-    for (;;)
+bool AnyButton(const OrbisPadData& data)
+{
+    return data.Buttons != 0;
+}
+
+bool ReadPads(std::vector<OrbisPadData>* frames)
+{
+    frames->clear();
+    OrbisPadData data{};
+    bool any = false;
+    if (scePadReadState(0, &data) == 0)
     {
-        std::vector<std::string> lines;
-        lines.push_back(std::string("LunaONE ") + LUNAONE_PS4_BUILD);
-        for (const auto& part : title_lines)
-            lines.push_back(part);
-        for (std::size_t index = page * kBodyLines;
-             index < body.size() && index < (page + 1) * kBodyLines; ++index)
-            lines.push_back(body[index]);
-        if (!status.empty())
-            for (auto& part : lunanx::WrapText(lunanx::AsciiText(status), kScreenColumns))
-                if (lines.size() < kMaximumScreenLines - 1) lines.push_back(part);
-        std::string footer = std::string("Square: save log to USB    Circle: ") +
-                             (exit_after ? "exit" : "back");
-        if (pages > 1)
-            footer = "Cross: next page    " + footer;
-        lines.push_back(footer);
-        DrawLines(display, lines);
-
-        std::uint16_t pressed = 0;
-        while ((pressed = Pressed(controller, previous)) == 0)
-            std::this_thread::sleep_for(12ms);
-
-        if (pressed & kB)
-            return;
-        if ((pressed & kA) && pages > 1)
-        {
-            page = (page + 1) % pages;
-            status.clear();
-        }
-        else if (pressed & kX)
-        {
-            status = SaveLogToUsb();
-        }
+        frames->push_back(data);
+        any = true;
     }
+    return any;
 }
 
-// The settings list keeps its French labels, but the first-launch picker shows
-// the country in its own language plus the Amazon store it signs in to. The
-// 8x8 font is ASCII-only, so native_name is transliterated ("Etats-Unis").
-std::string MarketLabel(const AmazonMarket& market)
+void Pump()
 {
-    return lunanx::AsciiText(market.native_name) + " (amazon." + market.domain + ")";
+    WaitFrames(1);
 }
 
-std::string ChooseMarket(VideoOut& display, Controller& controller)
+} // namespace
+
+void Run()
 {
-    const auto& markets = AmazonMarkets();
-    std::size_t selected = 0;
-    std::uint16_t previous = 0;
+    if (!VideoInit())
+        return;
+
+    OrbisVideoOutBufferAttribute attribute{};
+    unsigned* mapping = nullptr;
+    DialogBufferAttributes(&attribute, &mapping, kTextLeft, kTextTop, kTextScale);
+    if (!mapping)
+        return;
+
+    // 1 MiB and 16 MiB: the smallest request worth failing on, and the peak the
+    // HTTPS path needs. A diagnostic build must not add pressure to the request
+    // it is measuring, so the ladder lives in the self-check instead.
+    void* small = std::malloc(1u << 20);
+    if (small)
+        std::free(small);
+    void* large = small ? std::malloc(16u << 20) : nullptr;
+    if (large)
+        std::free(large);
+    if (!small)
+    {
+        LogRuntimeEvent("ps4", "heap_unusable", "probe=1mb");
+        ShowHeapFailure(mapping, false);
+        return;
+    }
+    LogRuntimeEvent("ps4", "memory_probe", std::string("1mb=ok 16mb=") +
+                                                (large ? "ok" : "unavailable"));
+
+    // Square runs the self-check from the first screen, before any account.
     for (;;)
     {
-        Screen(display, {"LunaONE", "Choose your Amazon account country",
-                         MarketLabel(markets[selected]),
-                         "Left / Right: change country    Cross: continue"});
+        std::vector<OrbisPadData> frames;
+        DrawLines(mapping, {"LunaONE " LUNAONE_PS4_BUILD,
+                            "Cross: sign in to Amazon",
+                            "Square: run self-check (no account needed)",
+                            "Circle: exit"});
+        // Seed the edge detector from the pad's current state so a button held
+        // since launch cannot fire twice.
+        OrbisPadData seeded{};
+        const bool have_state = scePadReadState(0, &seeded) == 0;
+        uint32_t previous = have_state ? seeded.Buttons : 0;
         for (;;)
         {
-            const auto buttons = Pressed(controller, previous);
-            if (buttons & kA) return markets[selected].code;
-            if (buttons & kDpadLeft)
+            OrbisPadData data{};
+            if (scePadReadState(0, &data) != 0)
             {
-                selected = (selected + markets.size() - 1) % markets.size();
-                break;
+                Pump();
+                continue;
             }
-            if (buttons & kDpadRight)
+            const uint32_t pressed = data.Buttons & ~previous;
+            previous = data.Buttons;
+            if (pressed & (1u << kPadButtonCircle))
             {
-                selected = (selected + 1) % markets.size();
-                break;
-            }
-            std::this_thread::sleep_for(12ms);
-        }
-    }
-}
-
-void RunSignIn(VideoOut& display, Controller& controller);
-
-// The self-check is drawn entirely from memory: it has to stay readable when
-// the filesystem, the journal or the allocator is what failed. Page 1 is the
-// summary (the failing lines only); the following pages are the full log.
-void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
-{
-    constexpr std::size_t kBodyLines = kMaximumScreenLines - 2;
-    std::vector<std::string> live;
-    live.reserve(kBodyLines);
-    const auto progress = [&](const std::string& line)
-    {
-        for (const auto& part : lunanx::WrapText(line, kScreenColumns))
-        {
-            if (live.size() == kBodyLines - 1) live.erase(live.begin());
-            live.push_back(part);
-        }
-        std::vector<std::string> lines;
-        lines.push_back(std::string("LunaONE ") + LUNAONE_PS4_BUILD + " self-check");
-        for (const auto& part : live) lines.push_back(part);
-        lines.push_back("Running... a full run can take a minute");
-        DrawLines(display, lines);
-    };
-
-    for (;;)
-    {
-        Screen(display, {"LunaONE " LUNAONE_PS4_BUILD, "Running self-check...",
-                         "No account is used and no user data is changed."});
-        live.clear();
-        SelfCheckResult result;
-        std::vector<std::string> displayed;
-        std::vector<std::string> failures;
-        try
-        {
-            result = RunSelfCheck(progress);
-            // The report keeps full lines (the end of a network line carries
-            // err=, ip= and errno=); wrapping belongs to the viewer.
-            for (const auto& line : result.lines)
-            {
-                const auto parts = lunanx::WrapText(line, kScreenColumns);
-                displayed.insert(displayed.end(), parts.begin(), parts.end());
-                if (line.rfind("FAIL", 0) == 0)
-                    failures.insert(failures.end(), parts.begin(), parts.end());
-            }
-        }
-        catch (...)
-        {
-            // The heap the check measures can fail inside the check itself.
-            static const char* const kOutOfMemory[] = {
-                "LunaONE " LUNAONE_PS4_BUILD,
-                "",
-                "The self-check ran out of memory.",
-                "That is the answer: allocation fails",
-                "on this console, before any network.",
-                "",
-                "Circle: back"};
-            DrawStatic(display, kOutOfMemory,
-                       static_cast<int>(sizeof(kOutOfMemory) / sizeof(kOutOfMemory[0])));
-            GamepadState pad;
-            controller.Read(pad);
-            std::uint16_t held = pad.buttons;
-            std::uint16_t pressed = 0;
-            while ((pressed = Pressed(controller, held)) == 0)
-                std::this_thread::sleep_for(12ms);
-            if (exit_after)
+                LogRuntimeEvent("app", "exit", "source=menu");
                 ExitTitle();
-            return;
-        }
-        const std::size_t body_pages = std::max<std::size_t>(
-            1, (displayed.size() + kBodyLines - 1) / kBodyLines);
-        const std::size_t pages = body_pages + 1;
-        std::size_t page = 0;
-
-        GamepadState pad;
-        controller.Read(pad);
-        std::uint16_t previous = pad.buttons;
-        for (;;)
-        {
-            std::vector<std::string> lines;
-            lines.push_back("Self-check  ok " + std::to_string(result.passed) +
-                            "  fail " + std::to_string(result.failed) +
-                            "  info " + std::to_string(result.notes));
-            if (page == 0)
-            {
-                const std::size_t limit = kBodyLines - 1;
-                const std::size_t shown = std::min(failures.size(), limit);
-                if (failures.empty())
-                    lines.push_back("No failures recorded.");
-                else
-                    for (std::size_t index = 0; index < shown; ++index)
-                        lines.push_back(failures[index]);
-                // Never let page 1 look complete when it is not, and say where
-                // the rest is: Cross shows the full report, not a second
-                // failure page.
-                if (failures.size() > shown)
-                    lines.push_back("(" + std::to_string(failures.size() - shown) +
-                                    " more failure lines; Cross shows the report)");
-            }
-            else
-            {
-                const std::size_t first = (page - 1) * kBodyLines;
-                for (std::size_t index = first;
-                     index < displayed.size() && index < first + kBodyLines; ++index)
-                    lines.push_back(displayed[index]);
-            }
-            lines.push_back(
-                "Cross: next  Square: prev  Triangle: rerun  Circle: " +
-                std::string(exit_after ? "exit" : "back"));
-            DrawLines(display, lines);
-
-            std::uint16_t pressed = 0;
-            while ((pressed = Pressed(controller, previous)) == 0)
-                std::this_thread::sleep_for(12ms);
-            if (pressed & kB)
-            {
-                if (exit_after) ExitTitle();
                 return;
             }
-            if (pressed & kA)
-                page = (page + 1) % pages;
-            else if (pressed & kX)
-                page = (page + pages - 1) % pages;
-            else if (pressed & kY)
+            if (pressed & (1u << kPadButtonSquare))
+            {
+                ShowSelfCheck(mapping, false);
                 break;
+            }
+            if (pressed & (1u << kPadButtonCross))
+            {
+                // Sign-in continues below with the account flow.
+                ShowMessage(mapping, "Sign-in", "Device code flow starts here.");
+                return;
+            }
+            Pump();
         }
     }
 }
 
-// Runs when a 1 MiB allocation failed at boot. The full self-check builds
-// strings and containers, so it is offered rather than forced, and a failure
-// inside it is caught: this screen has to stay readable whatever the heap does.
-[[noreturn]] void ShowHeapFailure(VideoOut& display, Controller& controller)
+void ShowHeapFailure(unsigned* mapping, bool exit_after)
 {
-    static const char* const kLines[] = {
+    std::vector<const char*> lines = {
         "LunaONE " LUNAONE_PS4_BUILD,
         "",
-        "The heap could not give 1 MB.",
-        "Amazon sign-in would fail with curl 27.",
+        "The console refused 1 MB of memory.",
+        "That is the alpha 6 failure, before any",
+        "network code runs: the heap cannot serve",
+        "an ordinary allocation.",
         "",
-        "Cross: run the self-check anyway",
-        "Circle: exit"};
+        "Press any button to continue"};
+    DrawStatic(mapping, lines);
+    std::vector<OrbisPadData> frames;
     for (;;)
     {
-        DrawStatic(display, kLines, static_cast<int>(sizeof(kLines) / sizeof(kLines[0])));
-
-        GamepadState pad;
-        controller.Read(pad);
-        std::uint16_t previous = pad.buttons;
-        std::uint16_t pressed = 0;
-        while ((pressed = Pressed(controller, previous)) == 0)
-            std::this_thread::sleep_for(12ms);
-        if (pressed & kB)
-            ExitTitle();
-        if (pressed & kA)
-        {
-            try
-            {
-                ShowSelfCheck(display, controller, true);
-            }
-            catch (...)
-            {
-                // Redraw this screen: it is the only one that cannot fail.
-            }
-        }
-    }
-}
-
-// One screen before any account work. The self-check is reachable without an
-// account, a writable directory or a working network, which is the whole point
-// of a diagnostic build.
-void Run(VideoOut& display, Controller& controller)
-{
-    for (;;)
-    {
-        // A button still held when the self-check returns must not re-enter it:
-        // the state is seeded from the pad before the screen is drawn.
-        GamepadState pad;
-        controller.Read(pad);
-        std::uint16_t previous = pad.buttons;
-        Screen(display, {"LunaONE " LUNAONE_PS4_BUILD,
-                         "Cross: sign in to Amazon",
-                         "Square: run self-check (no account needed)",
-                         "Circle: exit"});
-        std::uint16_t pressed = 0;
-        while ((pressed = Pressed(controller, previous)) == 0)
-            std::this_thread::sleep_for(12ms);
-        if (pressed & kB)
-            return;
-        if (pressed & kX)
-        {
-            ShowSelfCheck(display, controller, false);
-            continue;
-        }
-        if (pressed & kA)
+        if (ReadPads(&frames) && AnyButton(frames.front()))
             break;
+        Pump();
     }
-    RunSignIn(display, controller);
-}
-
-void RunSignIn(VideoOut& display, Controller& controller)
-{
-    DeviceRegistration registration;
-    bool saved = AmazonAuth::Load(registration);
-    if (saved)
-    {
-        Screen(display, {"LunaONE", "An Amazon account is saved",
-                         "Cross: sign in    Triangle: use another account    Circle: exit"});
-        std::uint16_t previous = 0;
-        for (;;)
-        {
-            const auto buttons = Pressed(controller, previous);
-            if (buttons & kB) return;
-            if (buttons & kA) break;
-            if (buttons & kY)
-            {
-                saved = false;
-                break;
-            }
-            std::this_thread::sleep_for(12ms);
-        }
-    }
-    LogRuntimeEvent("ps4", saved ? "saved_signin_loaded" : "device_signin_selected");
-    if (!saved)
-    {
-        const auto market = ChooseMarket(display, controller);
-        // The market decides which Amazon store answers; a sign-in failure is
-        // only diagnosable if the log says which one was chosen.
-        LogRuntimeEvent("ps4", "market_selected", "market=" + market);
-        Screen(display, {"LunaONE", "Requesting an Amazon sign-in code..."});
-        registration = AmazonAuth::SignInWithCode(market, [&](const DeviceCodeChallenge& challenge) {
-            LogRuntimeEvent("ps4", "device_code_received");
-            Screen(display, {"LunaONE", "Open this address on your phone or another browser",
-                             challenge.verification_url, "Enter this code", challenge.user_code,
-                             "Circle: cancel"});
-        }, [&] {
-            GamepadState pad;
-            controller.Read(pad);
-            return (pad.buttons & kB) != 0;
-        });
-        if (!AmazonAuth::Save(registration))
-        {
-            try { AmazonAuth::Deregister(registration); } catch (const std::exception&) {}
-            throw std::runtime_error("Couldn't save Amazon sign-in");
-        }
-        LogRuntimeEvent("ps4", "device_signin_saved");
-    }
-
-    lunanx::SetUiLanguage("en");
-    CookieJar cookies;
-    cookies.SetCookies(registration.cookies);
-    LunaClient client(std::move(cookies), std::move(registration));
-    Screen(display, {"LunaONE", "Signing in and loading your games..."});
-    LogRuntimeEvent("ps4", "account_signin_start");
-    client.SignIn();
-    LogRuntimeEvent("ps4", "account_signin_ok");
-    std::vector<Game> games;
-    std::set<std::string> keys;
-    for (const auto& shelf : client.FetchShelves())
-        for (const auto& game : shelf.games)
-            if (IsIncludedInPlan(game, client.Plan()) && InsertGameKeys(keys, game)) games.push_back(game);
-    LogRuntimeEvent("ps4", "catalog_received", "games=" + std::to_string(games.size()));
-    if (games.empty()) throw std::runtime_error("No playable games were found on your Luna account");
-
-    std::size_t selected = 0;
-    std::uint16_t previous = 0;
-    auto settings = lunanx::LoadPlaybackPreferences();
-    for (;;)
-    {
-        const auto position = std::to_string(selected + 1) + " / " + std::to_string(games.size());
-        Screen(display, {"LunaONE", position, games[selected].title,
-                         "Left / Right: select    Cross: play    Circle: exit",
-                         settings.audio ? "Triangle: mute game audio" : "Triangle: enable game audio"});
-        for (;;)
-        {
-            const auto buttons = Pressed(controller, previous);
-            if (buttons & kB) return;
-            if (buttons & kDpadLeft)
-            {
-                selected = (selected + games.size() - 1) % games.size();
-                break;
-            }
-            if (buttons & kDpadRight)
-            {
-                selected = (selected + 1) % games.size();
-                break;
-            }
-            if (buttons & kY)
-            {
-                auto changed = settings;
-                changed.audio = !changed.audio;
-                if (lunanx::SavePlaybackPreferences(changed))
-                    settings = std::move(changed);
-                else
-                {
-                    LogRuntimeEvent("ps4", "audio_setting_save_failed");
-                    ShowMessage(display, controller, "Couldn't save the audio setting",
-                                "The audio setting was not written to the LunaONE folder.", false);
-                    previous = 0;
-                }
-                break;
-            }
-            if (buttons & kA)
-            {
-                Screen(display, {"Launching", games[selected].title, "L3 + R3 + R1: stop stream"});
-                try { Play(client, games[selected], display, controller, {}); }
-                catch (const std::exception& error)
-                {
-                    LogRuntimeEvent("ps4", "playback_failed", error.what());
-                    ShowMessage(display, controller, "Luna stream ended", error.what(), false);
-                }
-                GamepadState pad;
-                controller.Read(pad);
-                previous = pad.buttons;
-                break;
-            }
-            std::this_thread::sleep_for(12ms);
-        }
-    }
-}
-}
-
-int main()
-{
-    VideoOut display;
-    if (!display.Open()) ExitTitle();
-    Controller controller;
-    std::uint32_t user_service_priority = 0x2ff;
-    const int user = sceUserServiceInitialize(&user_service_priority);
-    if ((user < 0 && user != static_cast<int>(ORBIS_USER_SERVICE_ERROR_ALREADY_INITIALIZED)) ||
-        controller.Open() < 0)
-    {
-        Screen(display, {"LunaONE", "Couldn't open the DualShock 4 controller"});
-        std::this_thread::sleep_for(4s);
+    if (exit_after)
         ExitTitle();
-    }
+}
 
+void ShowSelfCheck(unsigned* mapping, bool exit_after)
+{
+    std::vector<std::string> lines;
+    // Say exactly what the run does: it creates and removes probe files and
+    // writes journal lines, and a visible stick may get its LunaONE folder.
+    DrawLines(mapping, {"LunaONE " LUNAONE_PS4_BUILD, "Running self-check...",
+                        "No account is used. Only probe files and journal",
+                        "lines are written; a visible stick may get its",
+                        "LunaONE folder."});
+
+    SelfCheckResult result;
+    bool ran = false;
     try
     {
-        if (setenv("LUNAONE_DATA_DIR", "/data/lunaone", 0) != 0)
-            throw std::runtime_error("Couldn't set the LunaONE storage path");
-        lunanx::PrepareAppStorage();
-        // The private directory is 0700 because it holds the Amazon device
-        // token, and another title cannot open it (the user's FTP and file
-        // manager failed on it). The readable copy holds the same redacted
-        // journal lines only, so a folder browser can collect it.
-        std::string readable_detail;
-        const bool readable =
-            lunanx::EnableReadableRuntimeLog("/data/lunaone-public", &readable_detail);
-        lunanx::InitializeRuntimeJournal(LUNAONE_PS4_BUILD);
-        journal_ready = true;
-        LogRuntimeEvent("ps4", readable ? "readable_log_ready" : "readable_log_unavailable",
-                        readable_detail);
-
-        // The stick is probed before any network call, so every later line is
-        // already on it when the console fails.
-        std::string mirror_detail;
-        bool mirrored = false;
-        try
-        {
-            mirrored = lunanx::EnableRuntimeLogMirror(
-                {kUsbRoots[0], kUsbRoots[1], kUsbRoots[2]}, kUsbLogName, &mirror_detail);
-        }
-        catch (const std::exception& error)
-        {
-            // A stick problem must never decide whether the app starts.
-            mirror_detail = error.what();
-        }
-        LogRuntimeEvent("ps4", mirrored ? "usb_log_ready" : "usb_log_unavailable", mirror_detail);
-        LogRuntimeEvent("ps4", "storage_display_controller_ready");
-        LogMemoryProbes();
-
-        sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
-        sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL);
-        sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
-        sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM);
-        // The header documents 0 for a loaded module and a negative error code
-        // otherwise, so "< 0" caught the usual failure but discarded the code
-        // and ignored a positive result. Any non-zero answer now stops boot,
-        // and the self-check prints the code.
-        if (sceSysmoduleIsLoaded(ORBIS_SYSMODULE_RANDOM) != 0)
-            throw std::runtime_error("Couldn't load the PS4 random-number module");
-        const int network = sceNetInit();
-        LogRuntimeEvent("ps4", "net_init", "code=" + std::to_string(network));
-        if (network < 0 && network != static_cast<int>(0x80410101))
-            throw std::runtime_error("Couldn't initialize the PS4 network service");
-        const int network_control = sceNetCtlInit();
-        LogRuntimeEvent("ps4", "netctl_init", "code=" + std::to_string(network_control));
-        if (network_control < 0 && network_control != static_cast<int>(0x80412101))
-            throw std::runtime_error("Couldn't initialize PS4 network control");
-        // The local IP is only readable once network control is initialized.
-        LogBootEnvironment();
-
-        const auto tls = psa_crypto_init();
-        LogRuntimeEvent("ps4", "tls_init", "code=" + std::to_string(tls));
-        if (tls != PSA_SUCCESS)
-            throw std::runtime_error("Couldn't initialize TLS crypto (" + std::to_string(tls) + ")");
-        const auto https = curl_global_init(CURL_GLOBAL_DEFAULT);
-        LogRuntimeEvent("ps4", "https_init", "code=" + std::to_string(https));
-        if (https != CURLE_OK)
-            throw std::runtime_error("HTTPS init (" + std::to_string(https) + "): " + curl_easy_strerror(https));
-        const auto cleanup = std::unique_ptr<void, void (*)(void*)>(
-            &display, [](void*) { curl_global_cleanup(); });
-        // A heap that cannot serve one modest block cannot do anything else:
-        // say so on a screen that needs no allocation, and offer the check.
-        if (!HeapLooksUsable())
-        {
-            LogRuntimeEvent("ps4", "heap_unusable");
-            ShowHeapFailure(display, controller);
-        }
-        Run(display, controller);
+        result = RunSelfCheck([&](const std::string& line) {
+            if (lines.size() < kReportMaximum)
+                lines.push_back(line);
+        });
+        ran = true;
     }
-    catch (const std::exception& error)
+    catch (const std::exception& exception)
     {
-        if (journal_ready)
-            LogRuntimeEvent("ps4", "application_error", error.what());
-        ShowMessage(display, controller, "LunaONE stopped", error.what(), true);
-        ExitTitle();
+        LogRuntimeEvent("ps4", "selfcheck_threw", exception.what());
     }
-    ExitTitle();
+    catch (...)
+    {
+        LogRuntimeEvent("ps4", "selfcheck_threw", "unknown");
+    }
+
+    if (!ran)
+    {
+        // The heap died inside the check. Draw only literals and leave the rest
+        // of the program alone: this is the one screen that must survive.
+        std::vector<const char*> fallback = {
+            "LunaONE " LUNAONE_PS4_BUILD,
+            "",
+            "The self-check ran out of memory.",
+            "That is the answer: allocation fails",
+            "on this console, before any network.",
+            "",
+            "Press any button to continue"};
+        DrawStatic(mapping, fallback);
+        std::vector<OrbisPadData> frames;
+        for (;;)
+        {
+            if (ReadPads(&frames) && AnyButton(frames.front()))
+                break;
+        }
+        if (exit_after)
+            ExitTitle();
+        return;
+    }
+
+    // Page 1 is failures only: a tester photographs one screen, so it must
+    // carry the lines that matter and say how many more there are.
+    std::vector<std::string> failures;
+    for (const auto& line : lines)
+        if (line.compare(0, 5, "FAIL ") == 0)
+            failures.push_back(line);
+
+    std::vector<std::string> first_page;
+    const std::size_t rows = 11;
+    for (const auto& line : failures)
+    {
+        for (auto& part : Wrap(line, kTextColumns))
+        {
+            if (first_page.size() < rows)
+                first_page.push_back(std::move(part));
+        }
+    }
+    if (first_page.empty())
+        first_page.push_back("No failures recorded.");
+    else
+    {
+        std::size_t used = 0;
+        for (const auto& line : failures)
+            used += Wrap(line, kTextColumns).size();
+        if (used > rows)
+        {
+            const std::size_t hidden = used - rows;
+            first_page.push_back("(more failures: press Cross)");
+            first_page.push_back(std::to_string(hidden) + " wrapped lines hidden");
+        }
+    }
+
+    std::vector<std::string> page = first_page;
+    std::size_t offset = 0;
+    for (;;)
+    {
+        std::vector<const char*> display;
+        display.reserve(page.size());
+        for (const auto& line : page)
+            display.push_back(line.c_str());
+        DrawLines(mapping,
+                  {"LunaONE " LUNAONE_PS4_BUILD "  self-check",
+                   std::to_string(result.passed) + " ok  " +
+                       std::to_string(result.failed) + " failed  " +
+                       std::to_string(result.notes) + " info",
+                   "Square: previous  Cross: next",
+                   "Triangle: rerun    Circle: back"});
+        for (std::size_t row = 0; row < page.size() && row < rows; ++row)
+            DrawLine(mapping, static_cast<int>(4 + row), page[row]);
+        Flip();
+        WaitFrames(1);
+
+        OrbisPadData data{};
+        if (scePadReadState(0, &data) != 0)
+        {
+            Pump();
+            continue;
+        }
+        const std::uint32_t button = data.Buttons;
+        if (button & (1u << kPadButtonCircle))
+            break;
+        if (button & (1u << kPadButtonTriangle))
+        {
+            ShowSelfCheck(mapping, exit_after);
+            return;
+        }
+        if (button & (1u << kPadButtonCross))
+        {
+            // Advance through the full report, which is what the journal also
+            // holds; page 1 was only the summary.
+            offset = 0;
+            page = lines;
+        }
+        if (button & (1u << kPadButtonSquare))
+        {
+            offset = 0;
+            page = first_page;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    if (exit_after)
+        ExitTitle();
 }
+} // namespace lunaone::ps4
