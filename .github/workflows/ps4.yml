@@ -107,6 +107,46 @@ jobs:
           path: |
             build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg
             build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg.sha256
+      - name: Build release notes
+        run: |
+          set -euo pipefail
+          label="$(tr -d '[:space:]' < build/ci/ps4/lunaone-version.txt)"
+          mkdir -p build/ci
+          {
+            cat <<'HEADER'
+          Automated build from the `ps4-port` branch with the pinned OpenOrbis
+          toolchain, validated with PkgTool and checksummed below.
+
+          ## Alpha 7: runtime diagnostics
+
+          The first screen offers **Square: run self-check**. It needs no Amazon
+          account, no writable directory and no reachable network, and it tests
+          the allocator (a 4 KiB to 128 MiB ladder, `mmap`, a vector, a thread),
+          the filesystem and directory creation with both `sceKernelStat` and
+          libc `stat`, the journal, DNS, TCP, HTTP, HTTPS, the TLS stack, libcurl
+          and the exact `https://api.amazon.com/auth/create/codepair` POST that
+          sign-in makes first. Results page with Cross and Square, rerun with
+          Triangle, and every line carries the raw CURLcode, PS4 kernel code or
+          errno name.
+
+          This build also fixes the 128-byte libc `struct stat` ABI, replaces
+          the misleading `read_only(2)` USB message with the real `mkdir` code
+          and errno, and writes a readable copy of the journal to
+          `/data/lunaone-public/ps4-runtime.log`. Nothing is deleted and no
+          permission is widened.
+
+          **Console behaviour is unverified**: no part of this build has run on
+          a PS4. `docs/CONSOLE-CHECKLIST.md` lists the one session that proves
+          it; `docs/ALPHA7-FINDINGS.md` explains the alpha 6 failures and how to
+          read each self-check line.
+
+          ### Checksum
+
+          ```
+          HEADER
+            cat "build/ci/dist/LunaONE-PS4-${label}.pkg.sha256"
+            printf '```\n'
+          } > build/ci/release-body.md
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -117,16 +157,7 @@ jobs:
           # unverified, so the release is marked as a prerelease.
           prerelease: true
           make_latest: false
-          body: |
-            Automated build of `${{ github.sha }}`.
-
-            Host tests: see the `host-tests` job. The package below was
-            cross-compiled with the pinned OpenOrbis toolchain, validated with
-            PkgTool and checksummed; console behaviour is unverified until a
-            log from a physical PS4 says so.
-
-            `docs/CONSOLE-CHECKLIST.md` in the source lists the one session
-            that verifies this build, with the log line that proves each step.
+          body_path: build/ci/release-body.md
           files: |
             build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg
             build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg.sha256
