@@ -94,7 +94,7 @@ void ProbeCaBundle()
 }
 #endif
 
-void ConfigureTls(CURL* curl)
+void ConfigureTls(CURL* curl, bool trace)
 {
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
@@ -105,9 +105,17 @@ void ConfigureTls(CURL* curl)
     SetOption(curl, CURLOPT_PROTOCOLS_STR, "https", "PROTOCOLS_STR");
     SetOption(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https", "REDIR_PROTOCOLS_STR");
     SetOption(curl, CURLOPT_NOSIGNAL, 1L, "NOSIGNAL");
-    curl_easy_setopt(curl, CURLOPT_DEBUGFUNCTION, &TraceText);
-    SetOption(curl, CURLOPT_VERBOSE, 1L, "VERBOSE");
+    // The trace is a setup aid for the requests we journal. Artwork and session
+    // polls run during a stream: tracing them would fsync a line per curl
+    // message onto the USB stick and stall the media thread.
+    if (trace)
+    {
+        curl_easy_setopt(curl, CURLOPT_DEBUGFUNCTION, &TraceText);
+        SetOption(curl, CURLOPT_VERBOSE, 1L, "VERBOSE");
+    }
     ProbeCaBundle();
+#else
+    (void)trace;
 #endif
 }
 
@@ -233,7 +241,7 @@ HttpResponse HttpClient::Request(
     curl_easy_setopt(curl.get(), CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 #endif
     curl_easy_setopt(curl.get(), CURLOPT_ACCEPT_ENCODING, "");
-    ConfigureTls(curl.get());
+    ConfigureTls(curl.get(), journal_request);
     curl_easy_setopt(curl.get(), CURLOPT_ERRORBUFFER, error_buffer.data());
 
     if (header_list)
@@ -277,7 +285,13 @@ HttpResponse HttpClient::Request(
                << " ssl_verify=" << verify_result
                << " elapsed_ms=" << elapsed_ms;
         if (error_buffer[0] != '\0')
-            detail << " backend_error=" << error_buffer.data();
+        {
+            // libcurl's error text can repeat the full URL, query included.
+            std::string backend = error_buffer.data();
+            if (backend.find("://") != std::string::npos)
+                backend = "url_redacted";
+            detail << " backend_error=" << backend;
+        }
         if (primary_ip && *primary_ip)
             detail << " primary_ip=" << primary_ip;
 
@@ -373,7 +387,7 @@ void HttpClient::DownloadToFile(
     curl_easy_setopt(curl.get(), CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 #endif
     curl_easy_setopt(curl.get(), CURLOPT_ACCEPT_ENCODING, "");
-    ConfigureTls(curl.get());
+    ConfigureTls(curl.get(), false);
     curl_easy_setopt(curl.get(), CURLOPT_ERRORBUFFER, error_buffer.data());
     curl_easy_setopt(curl.get(), CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, DownloadProgress);
@@ -414,7 +428,7 @@ int HttpClient::MeasureTcpHandshakeLatencyMs(
     curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout_ms);
     curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl.get(), CURLOPT_FRESH_CONNECT, 1L);
-    ConfigureTls(curl.get());
+    ConfigureTls(curl.get(), false);
 
     if (curl_easy_perform(curl.get()) != CURLE_OK)
         return -1;
