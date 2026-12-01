@@ -107,15 +107,6 @@ std::vector<std::string> FormatLines(std::initializer_list<std::string_view> lin
     return formatted;
 }
 
-std::vector<std::string> FormatLines(const std::vector<std::string>& lines)
-{
-    std::vector<std::string> formatted;
-    for (const auto& line : lines)
-        for (auto& part : lunanx::WrapText(lunanx::AsciiText(line), kScreenColumns))
-            formatted.push_back(part);
-    return formatted;
-}
-
 void Screen(VideoOut& display, std::initializer_list<std::string_view> lines)
 {
     DrawLines(display, FormatLines(lines));
@@ -269,6 +260,9 @@ void Run(VideoOut& display, Controller& controller)
     if (!saved)
     {
         const auto market = ChooseMarket(display, controller);
+        // The market decides which Amazon store answers; a sign-in failure is
+        // only diagnosable if the log says which one was chosen.
+        LogRuntimeEvent("ps4", "market_selected", "market=" + market);
         Screen(display, {"LunaONE", "Requesting an Amazon sign-in code..."});
         registration = AmazonAuth::SignInWithCode(market, [&](const DeviceCodeChallenge& challenge) {
             LogRuntimeEvent("ps4", "device_code_received");
