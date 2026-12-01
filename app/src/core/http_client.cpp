@@ -314,7 +314,20 @@ HttpResponse HttpClient::Request(
         // public curl option avoids that handle, so the request is retried on
         // this application's own socket + Mbed TLS transport (certificate and
         // host verification are required there too).
-        if (NativeHttpsAvailable())
+        //
+        // Only a failure that provably never reached Amazon is retried. A
+        // timeout, a receive error or a partial transfer can mean the request
+        // was served, and callers POST non-idempotent operations (device code,
+        // player login, game session), so retrying those could create a second
+        // cloud session on the account.
+        const bool never_reached_the_wire =
+            result == CURLE_OUT_OF_MEMORY || result == CURLE_FAILED_INIT ||
+            result == CURLE_COULDNT_RESOLVE_HOST ||
+            result == CURLE_COULDNT_RESOLVE_PROXY ||
+            result == CURLE_COULDNT_CONNECT ||
+            result == CURLE_UNSUPPORTED_PROTOCOL ||
+            result == CURLE_SSL_CONNECT_ERROR;
+        if (never_reached_the_wire && NativeHttpsAvailable())
         {
             const auto native = NativeHttpRequest(
                 method, url, user_agent, headers, body, timeout_seconds);
