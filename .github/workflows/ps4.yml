@@ -37,6 +37,14 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      # The LLVM archive unpacks to 7 GB; the runner image ships several GB of
+      # SDKs this job never uses, and the build needs the room.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
       - name: Install tools
         run: |
           sudo apt-get update
@@ -52,8 +60,14 @@ jobs:
           echo "7cf39d70a639017d1dd7c8d36daa2258063608688e449fddf40ffdd46f992a78  /tmp/libssl1.1.deb" | sha256sum --check
           sudo dpkg --force-depends -i /tmp/libssl1.1.deb
           python3 -m pip install --upgrade "cmake==3.31.6" "ninja==1.11.1.4"
-      - name: Cross-compile, package, validate
-        run: bash app/ps4/ci-build.sh build/ci
+      - name: Fetch and verify the pinned toolchain
+        run: bash app/ps4/ci-build.sh tools build/ci
+      - name: Build the HTTPS and video dependencies
+        run: bash app/ps4/ci-build.sh deps build/ci
+      - name: Cross-compile
+        run: bash app/ps4/ci-build.sh build build/ci
+      - name: Package, validate and checksum
+        run: bash app/ps4/ci-build.sh package build/ci
       - name: Read build label
         id: version
         run: echo "label=$(tr -d '[:space:]' < build/ci/ps4/lunaone-version.txt)" >> "$GITHUB_OUTPUT"
