@@ -29,18 +29,14 @@ namespace
 namespace fs = std::filesystem;
 
 #ifdef __ORBIS__
-// OpenOrbis 0.5.4 aliases OrbisKernelStat to its libc struct stat, which
-// declares a wider mode field than the PS4 kernel. Read the native prefix.
-struct alignas(8) Ps4DirectoryStat
-{
-    std::uint32_t device;
-    std::uint32_t inode;
-    std::uint16_t mode;
-    std::uint16_t links;
-    std::uint32_t owner;
-    std::byte reserved[104];
-};
-static_assert(offsetof(Ps4DirectoryStat, owner) == 12 && sizeof(Ps4DirectoryStat) == 120);
+// OrbisKernelStat is the 120-byte structure the kernel fills in. The forced
+// include app/ps4/ps4_abi.h narrows mode_t so it matches that layout; these
+// assertions make the whole build fail the moment the two drift apart again,
+// which is also what a build directory configured before the change does:
+// delete the CMake cache and reconfigure the PS4 build after toolchain edits.
+static_assert(sizeof(OrbisKernelStat) == 120, "the PS4 kernel stat structure is 120 bytes");
+static_assert(offsetof(OrbisKernelStat, st_uid) == 12, "st_uid follows a 16-bit st_mode");
+static_assert(offsetof(OrbisKernelStat, st_size) == 72, "st_size is not shifted by mode_t");
 
 void PreparePs4Storage(const char* path)
 {
@@ -52,19 +48,18 @@ void PreparePs4Storage(const char* path)
     if (fd < 0)
         throw std::runtime_error("Could not open the LunaONE data directory");
 
-    Ps4DirectoryStat info{};
-    auto* native_stat = reinterpret_cast<OrbisKernelStat*>(&info);
-    int status = sceKernelFstat(fd, native_stat);
-    if (status == 0 && S_ISDIR(info.mode) && info.owner == geteuid() && (info.mode & 0777) != 0700)
+    OrbisKernelStat info{};
+    int status = sceKernelFstat(fd, &info);
+    if (status == 0 && S_ISDIR(info.st_mode) && info.st_uid == geteuid() && (info.st_mode & 0777) != 0700)
     {
         status = sceKernelFchmod(fd, 0700);
         if (status == 0)
-            status = sceKernelFstat(fd, native_stat);
+            status = sceKernelFstat(fd, &info);
     }
     sceKernelClose(fd);
     if (status != 0)
         throw std::runtime_error("Could not check or repair LunaONE storage permissions");
-    if (!S_ISDIR(info.mode) || info.owner != geteuid() || (info.mode & 0777) != 0700)
+    if (!S_ISDIR(info.st_mode) || info.st_uid != geteuid() || (info.st_mode & 0777) != 0700)
         throw std::runtime_error("LunaONE storage ownership or permissions are invalid");
 }
 #endif
