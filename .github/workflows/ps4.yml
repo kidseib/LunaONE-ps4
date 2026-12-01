@@ -112,72 +112,53 @@ jobs:
           set -euo pipefail
           label="$(tr -d '[:space:]' < build/ci/ps4/lunaone-version.txt)"
           mkdir -p build/ci
+          printf '%s\n' "$GITHUB_SHA" > "build/ci/dist/build-commit.txt"
           {
             cat <<'HEADER'
           Automated build from the `ps4-port` branch with the pinned OpenOrbis
           toolchain, validated with PkgTool and checksummed below.
 
-          ## Alpha 8: libcurl code 27 diagnosed, native HTTPS transport
+          ## Alpha 9: the application uses the verified transport
 
-          Alpha 7 showed every libcurl transfer failing with `curl=27`
-          (`CURLE_OUT_OF_MEMORY`), status 0, in 0 ms, with an empty error buffer —
-          including a connect-only socket test — while the heap (128 MB), `mmap`,
-          DNS, entropy, the CA bundle (7 certificates), 170 cipher suites and
-          `psa_crypto_init` all passed. In curl 8.23.0 `curl_easy_perform`
-          returns that code when it cannot build its implicit multi handle, and
-          the multi handle fails on `Curl_wakeup_init()`: a pipe or socketpair
-          curl only needs for `curl_multi_wakeup`, which this application never
-          calls. The "out of memory" was an initialisation failure reported as
-          OOM, before any socket existed.
+          Alpha 8 proved the native transport on hardware (codepair 200, 415
+          bytes, tls=0) while `curl_multi_init()` returned null and every libcurl
+          transfer failed with 27 in 0 ms. Alpha 9 stops asking libcurl to make
+          the application's requests:
 
-          This build:
+          - **Every PS4 request uses the native transport.** `HttpClient::Request`
+            (and therefore `Get`, `Post`, sign-in, registration polling, token
+            refresh, catalog, artwork and session creation) never invokes
+            libcurl on the console. `DownloadToFile` writes a bounded native body
+            with a cancel check, and `MeasureTcpHandshakeLatencyMs` is a native
+            TCP connect, so no path can hang waiting for the broken library or
+            repeat a request it already sent. Desktop builds keep libcurl.
+          - **Response fidelity.** The transport now keeps Amazon's
+            `x-amzn-errortype`, treats a body shorter than its `Content-Length`
+            as `body:short` instead of a successful partial JSON, keeps chunked
+            framing strict, refuses an `https` to `http` redirect and drops
+            `Authorization`/`Cookie` on a host change.
+          - **Self-check verdicts.** libcurl is an optional compatibility probe:
+            a working curl still passes, a known console failure is an
+            information line, and `transport native` is printed first so every
+            later line is read against the transport the app uses. An
+            `auth stages` line names how far sign-in can go.
+          - **Readable log.** The mode fix from alpha 8 is unchanged; the
+            verifier now counts the file's real lines (alpha 8 printed `lines=`
+            from a boolean, which read as "one line" on a 13 KB file) and scans
+            the whole file, not its first 2 KiB, for URLs and token fields.
 
-          - Adds a native HTTPS transport (`app/src/core/native_https.cpp`): BSD
-            sockets plus the Mbed TLS already in the package, with
-            `MBEDTLS_SSL_VERIFY_REQUIRED` and host-name verification against
-            `/app0/cacert.pem`. Sign-in, registration and catalog requests keep
-            using libcurl first and, when curl fails **before the request can
-            reach Amazon**, are retried on this transport and logged as
-            `https_curl_failed_native_used`. A timeout or receive error is not
-            retried, so a non-idempotent POST cannot be repeated.
-          - Applies the readable log's `0755`/`0644` with `sceKernelFchmod` after
-            creation (a `077` umask was turning them into `0700`/`0600`, which is
-            why `/data/lunaone-public/ps4-runtime.log` was invisible over FTP),
-            verifies it by reopening it, and re-applies the mode after a 512 KiB
-            rotation.
-          - Refuses an `https` to `http` redirect and drops `Authorization` and
-            `Cookie` when a redirect changes host; sockets use `SO_NOSIGPIPE`
-            and `MSG_NOSIGNAL` so a closed peer cannot kill the app.
-          - Leaves TLS verification strict, `/data/lunaone` at `0700`, and
-            deletes nothing.
+          **Hardware status:** native HTTP, native HTTPS (status 403, tls=0),
+          native codepair (200, 415 bytes), memory, DNS, certificates and the
+          public log are verified on PS4 firmware 14.020.001. Complete login
+          (activation code, token, catalog) is **not yet verified on hardware**;
+          this build makes the application path use the transport that already
+          works, and `docs/ALPHA9-FINDINGS.md` records what to send back.
 
-          ### What the self-check adds
+          ### Built from
 
-          `Square: run self-check` now also reports:
-
-          | Line | Meaning |
-          | --- | --- |
-          | `pipe`, `socketpair af_unix`, `loopback tcp` | the three primitives curl can use for its wakeup pair |
-          | `curl multi init` | `curl_multi_init()`; `null` reproduces alpha 5-7 in one line |
-          | `curl_global_init`, `curl setopt` | the global-init code, and whether curl accepted every option the probes set |
-          | `native tcp api.amazon.com:443` | raw socket, no libcurl, no TLS |
-          | `native http www.amazon.com` | the native transport over plain HTTP |
-          | `native https api.amazon.com`, `native amazon codepair` | the native transport on TLS and on the exact sign-in request |
-          | `public log file` | the readable copy reopened the way FTP reads it, with mode, owner and line count |
-
-          If `native amazon codepair` returns `status=200`, sign-in works even
-          while every curl line still reports 27.
-
-          **Console behaviour is unverified**: no part of this build has run on a
-          PS4. `docs/CONSOLE-CHECKLIST.md` is the session that proves it, and
-          `docs/ALPHA8-FINDINGS.md` explains the diagnosis, the code paths and
-          the host-side evidence (a live `codepair` 200 and a refused
-          wrong-host certificate).
-
-          ### Checksum
-
-          ```
           HEADER
+            printf 'branch `%s`, commit `%s`\n\n' "$GITHUB_REF_NAME" "$GITHUB_SHA"
+            printf '### Checksum\n\n```\n'
             cat "build/ci/dist/LunaONE-PS4-${label}.pkg.sha256"
             printf '```\n'
           } > build/ci/release-body.md
@@ -195,6 +176,7 @@ jobs:
           files: |
             build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg
             build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg.sha256
+            build/ci/dist/build-commit.txt
       - name: Store package in ps4-builds
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -209,6 +191,7 @@ jobs:
           mkdir -p "builds/builds/ps4-${LABEL}"
           cp "build/ci/dist/LunaONE-PS4-${LABEL}.pkg" \
              "build/ci/dist/LunaONE-PS4-${LABEL}.pkg.sha256" \
+             "build/ci/dist/build-commit.txt" \
              "builds/builds/ps4-${LABEL}/"
           cd builds
           git add "builds/ps4-${LABEL}"
