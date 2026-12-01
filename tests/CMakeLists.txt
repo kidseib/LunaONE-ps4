@@ -20,6 +20,7 @@ lunaone_test(luna_sdp)
 lunaone_test(virtual_keyboard)
 lunaone_test(library_scene)
 lunaone_test(preferences_storage)
+lunaone_test(log_mirror)
 lunaone_test(runtime_journal)
 lunaone_test(ui_text)
 
