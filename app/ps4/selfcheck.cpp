@@ -441,9 +441,12 @@ void CheckDirectoryCreation(Report& report)
                                             " stat=" + KernelText(info_code));
         return;
     }
+    // The mkdir code is printed even when the path exists: a refused mkdir on a
+    // path left by an earlier run must never read as success.
     report.Add(S_ISDIR(info.st_mode) && (!created || removed == 0),
                "mkdir+rmdir public",
-               "mode=" + std::to_string(info.st_mode & 0777) +
+               "mkdir=" + KernelText(made) +
+                   " mode=" + std::to_string(info.st_mode & 0777) +
                    " rmdir=" + (created ? KernelText(removed) : "kept(previous run)"));
 }
 
