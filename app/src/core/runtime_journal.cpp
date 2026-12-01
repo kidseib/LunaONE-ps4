@@ -238,8 +238,10 @@ void LogRuntimeEvent(
         " event=" + SingleLine(event);
 #ifdef __ORBIS__
     // Shared code may pass server-provided text and protocol payloads in detail.
-    // PS4 diagnostics persist only event names and local, structured PS4 values.
-    if (category == "ps4" && !detail.empty())
+    // PS4 diagnostics persist only locally assembled records: PS4 device values
+    // and the HTTP outcomes, whose URL already lost its query and whose backend
+    // error is reduced to url_redacted before it gets here.
+    if ((category == "ps4" || category == "http") && !detail.empty())
 #else
     if (!detail.empty())
 #endif
