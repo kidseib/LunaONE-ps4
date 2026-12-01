@@ -254,14 +254,14 @@ endif()
 if(LUNAONE_PS4)
     # One source of truth for the build label: it reaches the app through
     # LUNAONE_PS4_BUILD and package.sh through lunaone-version.txt.
-    set(LUNAONE_PS4_VERSION "alpha.6" CACHE STRING "LunaONE PS4 build label")
+    set(LUNAONE_PS4_VERSION "alpha.7" CACHE STRING "LunaONE PS4 build label")
     file(WRITE "${CMAKE_BINARY_DIR}/lunaone-version.txt" "${LUNAONE_PS4_VERSION}\n")
 
     find_path(LUNAONE_PS4_FFMPEG_INCLUDE libavcodec/avcodec.h REQUIRED)
     find_library(LUNAONE_PS4_AVCODEC avcodec REQUIRED)
     find_library(LUNAONE_PS4_SWSCALE swscale REQUIRED)
     find_library(LUNAONE_PS4_AVUTIL avutil REQUIRED)
-    add_executable(lunaone_ps4 app/ps4/main.cpp app/ps4/dns.c)
+    add_executable(lunaone_ps4 app/ps4/main.cpp app/ps4/dns.c app/ps4/selfcheck.cpp)
     target_compile_definitions(lunaone_ps4 PRIVATE LUNAONE_PS4_BUILD="${LUNAONE_PS4_VERSION}")
     target_include_directories(lunaone_ps4 PRIVATE "${LUNAONE_PS4_FFMPEG_INCLUDE}")
     target_link_libraries(lunaone_ps4 PRIVATE LunaONE::Stream opus CURL::libcurl mbedtls mbedx509 mbedcrypto
