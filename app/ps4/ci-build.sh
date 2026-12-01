@@ -8,7 +8,8 @@
 #   WORK   defaults to <repository>/build/ci
 # The stages are separate so a CI run names the stage that failed instead of
 # one opaque step, and so a later stage can be re-run without repeating the
-# downloads.
+# downloads. Every stage except `tools` refuses to run without the pinned
+# toolchain, so a standalone `build` can never quietly use the host compiler.
 #
 # Environment:
 #   LUNAONE_LIBSSL11_DIR  optional directory holding libssl.so.1.1/libcrypto.so.1.1,
@@ -55,23 +56,41 @@ require_tools()
         printf 'CMake 3.25 or newer is required (found %s)\n' "$cmake_version" >&2
         exit 1
     fi
-    command -v magick >/dev/null || command -v convert >/dev/null || {
-        printf 'ImageMagick (magick or convert) is required for the package icon\n' >&2
-        exit 1
-    }
 }
 
+# The toolchain file picks clang from PATH, so a stage that runs without the
+# pinned LLVM silently compiles with whatever the host calls clang.
+assert_llvm()
+{
+    if [[ ! -x "$work/llvm/bin/clang-18" ]] || ! "$work/llvm/bin/clang-18" --version >/dev/null 2>&1; then
+        printf 'The pinned LLVM 18.1.8 is missing or cannot run; run the tools stage first (its clang needs libtinfo5 on Ubuntu)\n' >&2
+        exit 1
+    fi
+    for tool in clang clang++ ld.lld; do
+        if [[ ! -x "$work/llvm/bin/$tool" ]]; then
+            printf 'The pinned LLVM has no %s\n' "$tool" >&2
+            exit 1
+        fi
+    done
+}
+
+# A download is written to a temporary name and only then moved into place, so
+# an interrupted transfer cannot make every later run fail the checksum.
 fetch()
 {
     local url="$1" sha256="$2" output="$3" name="$4"
-    if [[ ! -f "$output" ]]; then
-        printf 'Downloading %s\n' "$name"
-        curl --fail --location --retry 3 --silent --show-error "$url" --output "$output"
+    if [[ -f "$output" ]] && printf '%s  %s\n' "$sha256" "$output" | sha256sum --check --status; then
+        return
     fi
-    printf '%s  %s\n' "$sha256" "$output" | sha256sum --check --status || {
+    rm -f -- "$output" "$output.tmp"
+    printf 'Downloading %s\n' "$name"
+    curl --fail --location --retry 3 --silent --show-error "$url" --output "$output.tmp"
+    if ! printf '%s  %s\n' "$sha256" "$output.tmp" | sha256sum --check --status; then
+        rm -f -- "$output.tmp"
         printf '%s checksum mismatch\n' "$name" >&2
         exit 1
-    }
+    fi
+    mv -- "$output.tmp" "$output"
 }
 
 setup_env()
@@ -101,17 +120,13 @@ stage_tools()
         tar -xf "$work/llvm.tar.xz" -C "$work"
         mv "$work/clang+llvm-18.1.8-x86_64-linux-gnu-ubuntu-18.04" "$work/llvm"
     fi
-    # The 18.04 LLVM build links libtinfo.so.5; without it every compile fails
-    # with a loader error instead of a compiler error.
-    if ! "$work/llvm/bin/clang" --version >/dev/null 2>&1; then
-        printf 'LLVM clang cannot run: install libtinfo5 (the ubuntu-18.04 LLVM build needs libtinfo.so.5)\n' >&2
-        exit 1
-    fi
+    assert_llvm
     df -h "$work" || true
 }
 
 stage_deps()
 {
+    assert_llvm
     printf '== HTTPS dependencies\n'
     "$root/app/ps4/build-https-deps.sh" "$work/https"
     printf '== video dependencies\n'
@@ -120,6 +135,7 @@ stage_deps()
 
 stage_build()
 {
+    assert_llvm
     printf '== configure\n'
     cmake -S "$root" -B "$work/ps4" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE="$root/cmake/PS4-openorbis.cmake" \
@@ -131,11 +147,21 @@ stage_build()
 
 stage_package()
 {
+    assert_llvm
     printf '== package\n'
     "$root/app/ps4/fetch-ca-bundle.sh" "$work/ps4/cacert.pem"
     "$root/app/ps4/package.sh" "$work/ps4/lunaone_ps4" "$work/ps4/cacert.pem" "$work/dist"
-    local package
-    package="$(find "$work/dist" -maxdepth 1 -name '*.pkg' -print -quit)"
+    # Name the artifact from the build label instead of globbing: a reused work
+    # directory keeps the previous package, and publishing that one under a new
+    # label would be a silent mistake.
+    local label package
+    label="$(tr -d '[:space:]' < "$work/ps4/lunaone-version.txt")"
+    package="$work/dist/LunaONE-PS4-$label.pkg"
+    if [[ ! -f "$package" ]]; then
+        printf 'Expected %s after packaging; %s holds:\n' "$package" "$work/dist" >&2
+        ls -l "$work/dist" >&2 || true
+        exit 1
+    fi
     "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate "$package" | tee "$work/pkg-validate.log"
     if grep -q '\[FAIL\]' "$work/pkg-validate.log"; then
         printf 'Package validation reported failures\n' >&2
