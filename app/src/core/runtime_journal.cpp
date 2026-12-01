@@ -1,239 +1,215 @@
-// LunaNX-Origin: KazaR-RooT | urn:uuid:57e9877e-564c-4275-ae2a-a70f276bfbed | unit=0d3bfc7911ff265ea710
-// Project origin: https://github.com/kazar-root/LunaNX (third-party notices remain applicable).
-#include "core/source_origin.hpp"
-LUNANX_SOURCE_ORIGIN(u0d3bfc7911ff265ea710, "0d3bfc7911ff265ea710")
+// SPDX-License-Identifier: GPL-3.0-only
+#include "core/runtime_journal.hpp"
 
-#include "runtime_journal.hpp"
+#include "core/log_mirror.hpp"
 
-#include "app_paths.hpp"
-
-#include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
-#include <fstream>
-#include <iomanip>
 #include <mutex>
 #include <sstream>
-#include <sys/stat.h>
-
-#ifdef __ORBIS__
-#include <cerrno>
-#include <fcntl.h>
-#include <unistd.h>
-#endif
+#include <vector>
 
 namespace lunanx
 {
+
 namespace
 {
 
-constexpr std::uint64_t kMaximumLogBytes = 512 * 1024;
-std::mutex g_runtime_log_mutex;
-std::atomic<std::uint64_t> g_next_operation_id {1};
-std::string g_app_version = "unknown";
+std::mutex g_mirror_mutex;
+LogMirror g_mirror;
+std::string g_mirror_directory;
+bool g_initialized = false;
+std::FILE* g_file = nullptr;
+bool g_first_line = true;
+uint64_t g_next_operation = 1;
 
-#ifndef __ORBIS__
-std::uint64_t FileSize(const std::string& path)
-{
-    struct stat info {};
-    return stat(path.c_str(), &info) == 0
-        ? static_cast<std::uint64_t>(info.st_size)
-        : 0;
-}
-
-#endif
+const char* kReadme =
+    "LunaONE PS4 diagnostics\n"
+    "========================\n\n"
+    "live.log      Current launch. Written as it happens, flushed per line.\n"
+    "previous.log  The launch before this one, copied at startup. A crash\n"
+    "              leaves the ending of the failed session here.\n"
+    "snapshot.log  Copy of live.log refreshed during startup stages.\n\n"
+    "Each line is: <timestamp> <thread> <area> <event> <detail>.\n"
+    "URLs are reduced to scheme, host and path; tokens, cookies and response\n"
+    "bodies are never written. If a file is missing the console could not\n"
+    "write to this stick: check that it is FAT32 or exFAT and not read-only.\n";
 
 std::string Timestamp()
 {
     const auto now = std::chrono::system_clock::now();
-    const std::time_t time = std::chrono::system_clock::to_time_t(now);
-    std::tm value {};
+    const auto seconds = std::chrono::system_clock::to_time_t(now);
+    const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            now.time_since_epoch())
+                            .count() %
+                        1000;
+    std::tm parts {};
 #ifdef _WIN32
-    gmtime_s(&value, &time);
+    localtime_s(&parts, &seconds);
 #else
-    gmtime_r(&time, &value);
+    localtime_r(&seconds, &parts);
 #endif
-    const auto milliseconds =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            now.time_since_epoch()).count() % 1000;
-
-    std::ostringstream out;
-    out << std::put_time(&value, "%Y-%m-%dT%H:%M:%S")
-        << '.' << std::setw(3) << std::setfill('0') << milliseconds << 'Z';
-    return out.str();
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%02d:%02d:%02d.%03d",
+        parts.tm_hour, parts.tm_min, parts.tm_sec, static_cast<int>(millis));
+    return buffer;
 }
 
-std::string SingleLine(std::string text)
+void WriteRecord(const std::string& line)
 {
-    for (char& character : text)
+    std::lock_guard<std::mutex> lock(g_mirror_mutex);
+    if (g_file)
+    {
+        // Line buffering is not enough here: the console can lose power, so
+        // every record is flushed before the call returns.
+        std::fputs(line.c_str(), g_file);
+        std::fputc('\n', g_file);
+        std::fflush(g_file);
+    }
+    if (g_mirror.Active())
+        g_mirror.Write(line);
+}
+
+std::string Sanitize(const std::string& value)
+{
+    std::string out;
+    out.reserve(value.size());
+    for (char character : value)
     {
         if (character == '\r' || character == '\n' || character == '\t')
-            character = ' ';
+            out.push_back(' ');
+        else
+            out.push_back(character);
     }
-    if (text.size() > 700)
-        text.resize(700);
-    return text;
+    if (out.size() > 400)
+        out.resize(400);
+    return out;
 }
-
-#ifndef __ORBIS__
-void RotateIfNeeded()
-{
-    const std::string& path = RuntimeJournalPath();
-    if (FileSize(path) < kMaximumLogBytes)
-        return;
-
-    const std::string previous = path + ".previous";
-    std::remove(previous.c_str());
-    std::rename(path.c_str(), previous.c_str());
-}
-
-void AppendLine(const std::string& line)
-{
-    PrepareAppStorage();
-    RotateIfNeeded();
-    std::ofstream stream(RuntimeJournalPath(), std::ios::app);
-    if (stream.is_open())
-        stream << line << '\n';
-}
-#else
-void AppendLine(const std::string& line)
-{
-    // The application verifies the private directory before enabling diagnostics.
-    // A diagnostics failure must never interrupt authentication or a media worker.
-    try
-    {
-        const auto& path = RuntimeJournalPath();
-        const auto previous = path + ".previous";
-        const std::string record = line + '\n';
-        constexpr int flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK;
-        int fd = open(path.c_str(), flags, 0600);
-        if (fd < 0) return;
-        const auto size = lseek(fd, 0, SEEK_END);
-        if (size < 0)
-        {
-            close(fd);
-            return;
-        }
-        if (size >= static_cast<off_t>(kMaximumLogBytes))
-        {
-            close(fd);
-            if (std::rename(path.c_str(), previous.c_str()) != 0) return;
-            fd = open(path.c_str(), flags, 0600);
-            if (fd < 0) return;
-        }
-        std::size_t offset = 0;
-        while (offset < record.size())
-        {
-            const auto count = write(fd, record.data() + offset, record.size() - offset);
-            if (count < 0 && errno == EINTR) continue;
-            if (count <= 0) break;
-            offset += static_cast<std::size_t>(count);
-        }
-        close(fd);
-    }
-    catch (...)
-    {
-    }
-}
-#endif
 
 } // namespace
 
-const std::string& RuntimeJournalPath()
-{
-#ifdef __ORBIS__
-    static const std::string path = AppHomePath() + "/ps4-runtime.log";
-#else
-    static const std::string path = AppHomePath() + "/runtime.log";
-#endif
-    return path;
-}
-
 std::string SanitizeRuntimeUrl(const std::string& url)
 {
-    std::string sanitized = url.substr(0, url.find_first_of("?#"));
-    const auto scheme = sanitized.find("://");
-    if (scheme != std::string::npos)
-    {
-        const auto authority_begin = scheme + 3;
-        const auto authority_end = sanitized.find('/', authority_begin);
-        const auto at = sanitized.find('@', authority_begin);
-        if (at != std::string::npos &&
-            (authority_end == std::string::npos || at < authority_end))
-        {
-            sanitized.erase(authority_begin, at - authority_begin + 1);
-        }
-    }
-    return SingleLine(sanitized);
-}
-
-void InitializeRuntimeJournal(const std::string& app_version)
-{
-    std::lock_guard<std::mutex> lock(g_runtime_log_mutex);
-    g_app_version = app_version.empty() ? "unknown" : app_version;
-    AppendLine(
-        Timestamp() + " category=app event=start version=" +
-        SingleLine(g_app_version));
-}
-
-void ShutdownRuntimeJournal()
-{
-    std::lock_guard<std::mutex> lock(g_runtime_log_mutex);
-    AppendLine(
-        Timestamp() + " category=app event=clean_shutdown version=" +
-        SingleLine(g_app_version));
+    const std::size_t scheme = url.find("://");
+    if (scheme == std::string::npos)
+        return Sanitize(url);
+    const std::size_t authority = scheme + 3;
+    const std::size_t path = url.find_first_of("/?", authority);
+    if (path == std::string::npos)
+        return Sanitize(url);
+    const std::size_t query = url.find('?', path);
+    return Sanitize(url.substr(0, query));
 }
 
 void LogRuntimeEvent(
-    const std::string& category,
+    const std::string& area,
     const std::string& event,
     const std::string& detail)
 {
-    std::lock_guard<std::mutex> lock(g_runtime_log_mutex);
-    std::string line =
-        Timestamp() + " category=" + SingleLine(category) +
-        " event=" + SingleLine(event);
-#ifdef __ORBIS__
-    // Shared code may pass server-provided text and protocol payloads in detail.
-    // PS4 diagnostics persist only event names and local, structured PS4 values.
-    if (category == "ps4" && !detail.empty())
-#else
+    std::ostringstream line;
+    line << Timestamp() << ' ' << area << ' ' << event;
     if (!detail.empty())
-#endif
-        line += " detail=" + SingleLine(detail);
-    AppendLine(line);
+        line << ' ' << Sanitize(detail);
+    WriteRecord(line.str());
 }
 
-std::uint64_t BeginRuntimeOperation(
-    const std::string& category,
-    const std::string& operation,
+uint64_t BeginRuntimeOperation(
+    const std::string& area,
+    const std::string& name,
     const std::string& detail)
 {
-    const std::uint64_t id =
-        g_next_operation_id.fetch_add(1, std::memory_order_relaxed);
-    LogRuntimeEvent(
-        category,
-        "begin",
-        "id=" + std::to_string(id) + " operation=" + operation +
-        (detail.empty() ? "" : " " + detail));
+    uint64_t id = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mirror_mutex);
+        id = g_next_operation++;
+    }
+    LogRuntimeEvent(area, "begin", (detail.empty() ? name : name + " " + detail) +
+                                             " id=" + std::to_string(id));
     return id;
 }
 
 void EndRuntimeOperation(
-    std::uint64_t operation_id,
-    const std::string& category,
-    const std::string& operation,
-    const std::string& result,
+    uint64_t id,
+    const std::string& area,
+    const std::string& name,
+    const std::string& outcome,
     const std::string& detail)
 {
-    LogRuntimeEvent(
-        category,
-        "end",
-        "id=" + std::to_string(operation_id) +
-        " operation=" + operation +
-        " result=" + result +
-        (detail.empty() ? "" : " " + detail));
+    LogRuntimeEvent(area, "end", name + " id=" + std::to_string(id) + " " + outcome +
+                                        (detail.empty() ? "" : " " + detail));
+}
+
+void InitializeRuntimeJournal(const std::string& root_directory)
+{
+    std::lock_guard<std::mutex> lock(g_mirror_mutex);
+    if (g_initialized)
+        return;
+    g_initialized = true;
+
+    if (!root_directory.empty())
+    {
+        const std::string live = root_directory + "/live.log";
+        ::CopyFileBounded(live, root_directory + "/previous.log");
+    }
+
+    std::vector<std::string> roots;
+    if (!root_directory.empty())
+        roots.push_back(root_directory);
+    // Removable media is mounted under /mnt; usb0 covers the common layout and
+    // usb1..usb7 the remaining ports of a retail console.
+    for (int index = 0; index < 8; ++index)
+        roots.push_back("/mnt/usb" + std::to_string(index));
+
+    std::string detail;
+    if (g_mirror.Open(roots, "live.log", &detail))
+    {
+        g_mirror_directory = g_mirror.Directory();
+        g_mirror.WriteFile("README.txt", kReadme);
+    }
+    else
+    {
+        g_mirror_directory.clear();
+    }
+
+    g_file = std::fopen(
+        (root_directory.empty() ? std::string("live.log")
+                                : root_directory + "/live.log")
+            .c_str(),
+        "a");
+    if (g_file)
+        std::fputs("\n===== launch =====\n", g_file);
+
+    LogRuntimeEvent("ps4", "journal_ready",
+        "file=" + std::string(g_file ? "ok" : "fail") +
+            " mirror=" + (g_mirror_directory.empty() ? "none" : g_mirror_directory) +
+            " detail=" + detail);
+}
+
+bool RuntimeJournalMirrored()
+{
+    std::lock_guard<std::mutex> lock(g_mirror_mutex);
+    return !g_mirror_directory.empty();
+}
+
+std::string RuntimeJournalMirrorDirectory()
+{
+    std::lock_guard<std::mutex> lock(g_mirror_mutex);
+    return g_mirror_directory;
+}
+
+void ShutdownRuntimeJournal()
+{
+    std::lock_guard<std::mutex> lock(g_mirror_mutex);
+    if (g_file)
+    {
+        std::fflush(g_file);
+        std::fclose(g_file);
+        g_file = nullptr;
+    }
+    g_mirror.Close();
+    g_mirror_directory.clear();
 }
 
 } // namespace lunanx
