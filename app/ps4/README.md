@@ -24,7 +24,7 @@ app/ps4/fetch-ca-bundle.sh build/ps4/cacert.pem
 app/ps4/package.sh build/ps4/lunaone_ps4 build/ps4/cacert.pem build/ps4
 ```
 
-`-DLUNAONE_PS4_VERSION` (default `alpha.7`) sets the build label once: it is compiled into the app, written to `build/ps4/lunaone-version.txt`, and read by `package.sh` for the SFO version and the package name. The output is `build/ps4/LunaONE-PS4-alpha.7.pkg`. Reconfigure from a clean build directory after editing `cmake/PS4-openorbis.cmake` or `app/ps4/ps4_abi.h`: the compiler flags are only read when a build directory is first configured, and `app_paths.cpp` fails its `static_assert` if the careful ABI header is missing.
+`-DLUNAONE_PS4_VERSION` (default `alpha.8`) sets the build label once: it is compiled into the app, written to `build/ps4/lunaone-version.txt`, and read by `package.sh` for the SFO version and the package name. The output is `build/ps4/LunaONE-PS4-alpha.8.pkg`. Reconfigure from a clean build directory after editing `cmake/PS4-openorbis.cmake` or `app/ps4/ps4_abi.h`: the compiler flags are only read when a build directory is first configured, and `app_paths.cpp` fails its `static_assert` if the careful ABI header is missing.
 
 For a fully pinned build (toolchain, LLVM, dependencies, CA bundle, package and
 validation in one step), run `app/ps4/ci-build.sh build/ci`. It downloads the
@@ -38,7 +38,7 @@ writes the `.sha256`. On a host that only has OpenSSL 3, point
 build/ci`), then publishes a GitHub Release `ps4-alpha.N` and commits the
 package and its checksum to `ps4-builds/builds/ps4-alpha.N/`. The release for
 the current source is
-[ps4-alpha.7](https://github.com/kidseib/LunaONE-ps4/releases/tag/ps4-alpha.7). The build script records the exact source versions and SHA-256 hashes of [curl](https://curl.se/download/curl-8.23.0.tar.xz), [FFmpeg](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz), and the vendored TLS dependencies. FFmpeg is built with its default LGPL licensing. The 8×8 bitmap font is public-domain [font8x8](https://github.com/dhepper/font8x8).
+[ps4-alpha.8](https://github.com/kidseib/LunaONE-ps4/releases/tag/ps4-alpha.8). The build script records the exact source versions and SHA-256 hashes of [curl](https://curl.se/download/curl-8.23.0.tar.xz), [FFmpeg](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz), and the vendored TLS dependencies. FFmpeg is built with its default LGPL licensing. The 8×8 bitmap font is public-domain [font8x8](https://github.com/dhepper/font8x8).
 
 ## Console validation
 
@@ -58,12 +58,13 @@ process and loaded modules, the allocator (256 small allocations, a
 filesystem access and directory creation with both `sceKernelStat` and libc
 `stat` (including a `mkdir`/`rmdir` probe on internal storage), the journal, DNS,
 TCP, plain HTTP, HTTPS against the shipped trust store,
-the TLS stack, and finally the exact `https://api.amazon.com/auth/create/codepair`
-request that sign-in makes first. Each line carries the raw code (`CURLcode`,
+the TLS stack, curl's three wakeup primitives plus `curl_multi_init`, and finally the
+exact `https://api.amazon.com/auth/create/codepair` request - first through libcurl
+and then through the native transport that does not use it. Each line carries the raw code (`CURLcode`,
 PS4 kernel code, errno name); the viewer pages with Cross and Square, reruns with
 Triangle and leaves with Circle, wraps long lines instead of cutting them, and
 draws entirely from memory. The analysis behind it is in
-[`docs/ALPHA7-FINDINGS.md`](../../docs/ALPHA7-FINDINGS.md).
+[`docs/ALPHA8-FINDINGS.md`](../../docs/ALPHA8-FINDINGS.md).
 
 ## Diagnostics
 
@@ -78,7 +79,10 @@ at work, not a damaged directory.
 The readable one, `/data/lunaone-public/ps4-runtime.log`, is `0755` with `0644`
 files and holds the same journal lines, which never contain a token, a cookie, a
 request body, a query string or a response body. Copy this file, or the
-`ps4-runtime.log.previous` next to it, to report a problem.
+`ps4-runtime.log.previous` next to it, to report a problem. Alpha 8 applies
+those modes with `sceKernelFchmod` (the title's umask was turning them into
+`0700`/`0600`, which is why alpha 7's file could not be opened over FTP) and the
+self-check reopens the file to prove another process can read it.
 
 Alpha 7 also writes the same lines to a USB stick while the app runs, so the log
 survives a crash and needs no file manager. At startup it probes `/mnt/usb0`,
@@ -177,3 +181,30 @@ stick is inserted and shows the path it wrote.
 - Console behaviour of alpha 7 is **unverified**. The package builds, passes
   `pkg_validate` and the host suite; the self-check itself has only been
   cross-compiled. Start it first and send page 1 of its summary.
+
+## Alpha 8 verification status
+
+- Alpha 7's hardware self-check separated the failures: the heap (128 MB, mmap,
+  vector, thread), DNS, entropy, the CA parse and TLS primitives all pass, while
+  **every** libcurl transfer - including a connect-only socket test - returns
+  `CURLE_OUT_OF_MEMORY` (27), status 0, in 0 ms, with an empty error buffer.
+- That signature is `curl_easy_perform` failing to create its implicit multi
+  handle. In curl 8.23.0 that path is
+  `Curl_multi_handle` -> `Curl_wakeup_init` (a pipe or socketpair used only by
+  `curl_multi_wakeup`), and the failure is reported as OOM before any socket is
+  opened. `docs/ALPHA8-FINDINGS.md` walks the source and ranks the three wakeup
+  backends; the self-check now prints `pipe`, `socketpair af_unix`,
+  `loopback tcp` and `curl multi init` to identify the one the sandbox denies.
+- Sign-in no longer depends on that path: `app/src/core/native_https.cpp` is an
+  HTTPS client built from BSD sockets and the packaged Mbed TLS, with
+  `MBEDTLS_SSL_VERIFY_REQUIRED` and host-name verification. `HttpClient` keeps
+  libcurl first and retries a failed request on it, logging
+  `https_curl_failed_native_used`.
+- The readable log now has its intended modes applied with `sceKernelFchmod`
+  (the umask was turning `0755`/`0644` into `0700`/`0600`, which is why FTP
+  could not see it) and is verified by reopening it and reading journal lines
+  back.
+- Console behaviour of alpha 8 is **unverified**. The package builds, passes
+  `pkg_validate`, the host suite passes, and the native transport performed the
+  live codepair request from a host against Amazon; the PS4 lines to read first
+  are `native tcp`, `curl multi init` and `native amazon codepair`.

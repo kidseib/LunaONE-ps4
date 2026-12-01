@@ -2,18 +2,20 @@
 
 Status per subsystem. The only status that counts as done is **physically
 verified**; `host-tested` means automated tests pass on a PC, `cross-compiled`
-means the PS4 binary and package were built and validated. Alpha 7 is a
-runtime-diagnostics milestone: it fixes one ABI defect, corrects two misleading
-diagnostics, and adds an on-screen self-check that needs no account, filesystem
-or network.
+means the PS4 binary and package were built and validated. Alpha 8 is the networking
+fix: alpha 7's hardware self-check proved the heap, DNS and TLS primitives are
+fine and that every libcurl transfer fails with `CURLE_OUT_OF_MEMORY` in 0 ms,
+which is curl's multi-handle wakeup failing, not an allocation. Alpha 8 adds a
+native socket + Mbed TLS transport, retries failed requests on it, and makes the
+readable log verifiably readable.
 
-Current build: **alpha.7** (`LUNAONE_PS4_VERSION`), package `LunaONE-PS4-alpha.7.pkg`.
+Current build: **alpha.8** (`LUNAONE_PS4_VERSION`), package `LunaONE-PS4-alpha.8.pkg`.
 
 The `ps4-port` branch builds itself: every push runs the host suite and the
 staged cross-build (`tools`, `deps`, `build`, `package`), and a green run
-publishes the release `ps4-alpha.7` with the package and its checksum and
+publishes the release `ps4-alpha.8` with the package and its checksum and
 commits both to `ps4-builds`. The console checklist that goes with a package is
-`docs/CONSOLE-CHECKLIST.md`; the analysis behind alpha 7 is
+`docs/CONSOLE-CHECKLIST.md`; the analysis is in `docs/ALPHA8-FINDINGS.md` and
 `docs/ALPHA7-FINDINGS.md`.
 
 | Subsystem | Status | Evidence / next action |
@@ -23,16 +25,17 @@ commits both to `ps4-builds`. The console checklist that goes with a package is
 | DualShock 4 input | physically verified (alpha 5) | dpad/Cross/Circle/Triangle used in the picker |
 | Network init (`sceNetInit`, NetCtl) | physically verified (alpha 5) | country picker reached, `net_init`/`netctl_init` logged |
 | Entropy / `psa_crypto_init` | physically verified (alpha 5) | alpha 4 added the random-module budget workaround |
-| HTTPS sign-in (`api.amazon.com`) | **fails on hardware** (alpha 5) | first request returns curl 27 (out of memory); alpha 7 measures the allocator and the exact CURLcode per step |
+| HTTPS sign-in (`api.amazon.com`) | **fails on hardware** (alpha 5-7); alpha 8 adds a native transport, console verification pending | curl 27 is curl's implicit multi handle failing (`Curl_wakeup_init`), not an allocation; `HttpClient` retries on sockets + Mbed TLS |
 | Allocator (musl over flexible memory) | cross-compiled, measured on the console by the self-check | `malloc`/`mmap`/`vector`/`thread` ladder, 4 KiB to 128 MiB |
 | libc `struct stat` ABI | cross-compiled; published hardware report of the same defect | `app/ps4/ps4_abi.h` narrows `mode_t`; 120-byte layout asserted at build time and compared at runtime |
 | USB diagnostics mirror | host-tested; **hardware shows ENOENT** | `/mnt` is not in a sandboxed title's namespace; alpha 7 names the errno, falls back to the stick's root when `mkdir` is refused, and stops calling ENOENT "read-only" |
-| Readable log copy | cross-compiled | `/data/lunaone-public/ps4-runtime.log`, `0755`, redacted lines only |
+| Readable log copy | cross-compiled; alpha 7 file was invisible to FTP (umask) | `/data/lunaone-public/ps4-runtime.log`: modes applied with `sceKernelFchmod`, reopened and verified (self-check `public log file`) |
 | Self-check mode + paged viewer | cross-compiled, host-tested formatting | first screen, Square; no account, no filesystem, no network required |
 | Error screens / paging | host-tested (text only) | wrapping at 71 columns, 15 lines fit 720 px; needs one console screenshot |
 | CA bundle trimming | host-tested | 8,622 B / 7 roots; chains verified for 10 Amazon endpoints; `ca_bundle_check` test |
 | TLS record sizing | host-tested | outgoing 4 KiB only; incoming stays 16 KiB after measuring `-0x7200` on www.amazon.com |
 | Firmware/IP/heap diagnostics | physically verified (alpha 5) | `boot_env`, `heap_report`, `memory_probe`, `curl_env` lines |
+| Native HTTPS transport (no libcurl) | host-verified against Amazon; console pending | sockets + Mbed TLS, `VERIFY_REQUIRED` + host name; live `create/codepair` 200 from a host, wrong host refused `-0x2700` |
 | Device-code sign-in | cross-compiled, never run on hardware | needs an alpha 7 self-check page 1 |
 | Catalog fetch | cross-compiled, never run on hardware | depends on sign-in |
 | Playback preferences | host-tested | `preferences_storage` test, `playback_preferences.txt` |
@@ -45,7 +48,7 @@ commits both to `ps4-builds`. The console checklist that goes with a package is
 | Settings/UI language | not implemented on PS4 | fixed English, `SetUiLanguage("en")` |
 | Update check / self-update | not implemented on PS4 | upstream has `update_check`; PS4 packages are manual |
 | Reproducible build + CI | implemented (host tests and cross-build green in CI) | `app/ps4/ci-build.sh` stages (`tools`, `deps`, `build`, `package`), `.github/workflows/ps4.yml`, pinned toolchain/LLVM/CA |
-| Release publication | automated (alpha.7) | workflow publishes the release `ps4-<label>` with `.pkg` and `.sha256`, and commits both to `ps4-builds/builds/ps4-<label>/` |
+| Release publication | automated (alpha.8) | workflow publishes the release `ps4-<label>` with `.pkg` and `.sha256`, and commits both to `ps4-builds/builds/ps4-<label>/` |
 
 ## References studied
 
@@ -98,3 +101,7 @@ commits both to `ps4-builds`. The console checklist that goes with a package is
 5. **USB logging may stay unavailable.** On a normally sandboxed title the app
    cannot enter `/mnt`; alpha 7 reports that instead of mislabelling it and gives
    two filesystem-independent fallbacks (the screen and the public log).
+6. **curl's wakeup pair is still unknown on hardware.** Alpha 8 does not patch
+   curl: the self-check's `pipe`/`socketpair af_unix`/`loopback tcp` lines decide
+   which primitive the sandbox denies, and that decides whether the next release
+   rebuilds curl with a different backend or patches `multi.c`.
