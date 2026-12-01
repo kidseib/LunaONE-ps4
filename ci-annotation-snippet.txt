@@ -1,0 +1,8 @@
+      - name: Report a cross-compile failure
+        if: failure() && steps.compile.outcome == 'failure'
+        run: |
+          body="$(grep -m 10 -E 'error:' build/ci/compile.log | tr '\n' '|' | cut -c1-1400)"
+          if [ -z "$body" ]; then
+            body="$(tail -c 1400 build/ci/compile.log | tr '\n' '|')"
+          fi
+          echo "::error title=Cross-compile failed::${body}"
