@@ -40,6 +40,12 @@ bool EnableReadableRuntimeLog(
     const std::string& directory, std::string* detail = nullptr);
 std::string ReadableRuntimeLogPath();
 
+// Opens the readable copy the way another process would, after the fact: the
+// file must exist, its mode must let another title read it, it must contain
+// journal lines, and it must contain no URL. Alpha 7 only reported that the
+// private journal existed, which is not the same claim.
+bool VerifyReadableRuntimeLog(std::string* detail = nullptr);
+
 // Copies the journal to a removable stick while the app runs, so a PS4 that
 // fails before its private log can be collected still leaves evidence. Roots
 // are tried in order (/mnt/usb0, /mnt/usb1...). Every failure is silent: the
