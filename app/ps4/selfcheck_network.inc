@@ -57,6 +57,24 @@ struct HttpProbe
     std::size_t bytes = 0;
 };
 
+// Every option the probe sets is checked. The boot path proves that a rejected
+// option is exactly the kind of failure that used to be invisible, and the
+// self-check reports the count so a console log answers the question directly.
+int g_probe_setopt_failures = 0;
+std::string g_probe_setopt_last;
+
+template <typename T>
+void SetProbeOption(CURL* curl, CURLoption option, T value, const char* name)
+{
+    const CURLcode code = curl_easy_setopt(curl, option, value);
+    if (code != CURLE_OK)
+    {
+        ++g_probe_setopt_failures;
+        g_probe_setopt_last = std::string(name) + "=" +
+                              std::to_string(static_cast<int>(code));
+    }
+}
+
 std::size_t DiscardBody(char* data, std::size_t size, std::size_t count, void* userdata)
 {
     auto* body = static_cast<std::string*>(userdata);
@@ -100,33 +118,33 @@ HttpProbe RunHttpProbe(
     for (const auto& header : headers)
         list = curl_slist_append(list, header.c_str());
 
-    curl_easy_setopt(raw, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(raw, CURLOPT_USERAGENT, kMobileUserAgent);
-    curl_easy_setopt(raw, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(raw, CURLOPT_CONNECTTIMEOUT, 8L);
-    curl_easy_setopt(raw, CURLOPT_TIMEOUT, 15L);
+    SetProbeOption(raw, CURLOPT_URL, url.c_str(), "URL");
+    SetProbeOption(raw, CURLOPT_USERAGENT, kMobileUserAgent, "USERAGENT");
+    SetProbeOption(raw, CURLOPT_NOSIGNAL, 1L, "NOSIGNAL");
+    SetProbeOption(raw, CURLOPT_CONNECTTIMEOUT, 8L, "CONNECTTIMEOUT");
+    SetProbeOption(raw, CURLOPT_TIMEOUT, 15L, "TIMEOUT");
     // A redirect is a result, not a failure: the status line reports it.
-    curl_easy_setopt(raw, CURLOPT_FOLLOWLOCATION, 0L);
-    curl_easy_setopt(raw, CURLOPT_ACCEPT_ENCODING, "");
-    curl_easy_setopt(raw, CURLOPT_ERRORBUFFER, error.data());
-    curl_easy_setopt(raw, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(raw, CURLOPT_SSL_VERIFYHOST, 2L);
-    curl_easy_setopt(raw, CURLOPT_WRITEFUNCTION, DiscardBody);
-    curl_easy_setopt(raw, CURLOPT_WRITEDATA, &body);
+    SetProbeOption(raw, CURLOPT_FOLLOWLOCATION, 0L, "FOLLOWLOCATION");
+    SetProbeOption(raw, CURLOPT_ACCEPT_ENCODING, "", "ACCEPT_ENCODING");
+    SetProbeOption(raw, CURLOPT_ERRORBUFFER, error.data(), "ERRORBUFFER");
+    SetProbeOption(raw, CURLOPT_SSL_VERIFYPEER, 1L, "SSL_VERIFYPEER");
+    SetProbeOption(raw, CURLOPT_SSL_VERIFYHOST, 2L, "SSL_VERIFYHOST");
+    SetProbeOption(raw, CURLOPT_WRITEFUNCTION, DiscardBody, "WRITEFUNCTION");
+    SetProbeOption(raw, CURLOPT_WRITEDATA, &body, "WRITEDATA");
     if (connect_only)
-        curl_easy_setopt(raw, CURLOPT_CONNECT_ONLY, 1L);
+        SetProbeOption(raw, CURLOPT_CONNECT_ONLY, 1L, "CONNECT_ONLY");
     if (list)
-        curl_easy_setopt(raw, CURLOPT_HTTPHEADER, list);
+        SetProbeOption(raw, CURLOPT_HTTPHEADER, list, "HTTPHEADER");
     if (!post_body.empty())
     {
-        curl_easy_setopt(raw, CURLOPT_POST, 1L);
-        curl_easy_setopt(raw, CURLOPT_POSTFIELDS, post_body.c_str());
-        curl_easy_setopt(raw, CURLOPT_POSTFIELDSIZE,
-                         static_cast<long>(post_body.size()));
+        SetProbeOption(raw, CURLOPT_POST, 1L, "POST");
+        SetProbeOption(raw, CURLOPT_POSTFIELDS, post_body.c_str(), "POSTFIELDS");
+        SetProbeOption(raw, CURLOPT_POSTFIELDSIZE,
+                       static_cast<long>(post_body.size()), "POSTFIELDSIZE");
     }
 #if defined(__ORBIS__)
     if (trust_store)
-        curl_easy_setopt(raw, CURLOPT_CAINFO, kTrustStore);
+        SetProbeOption(raw, CURLOPT_CAINFO, kTrustStore, "CAINFO");
 #else
     (void)trust_store;
 #endif
@@ -393,7 +411,17 @@ void CheckNetwork(Report& report)
 
     // The application's own transport: BSD sockets plus Mbed TLS, no libcurl.
     // This is the path sign-in uses when curl fails, so it is tested with the
-    // same two requests.
+    // same requests. Plain HTTP first: it exercises the resolver, socket and
+    // the HTTP parser without TLS, independently of libcurl.
+    {
+        const auto native = lunanx::NativeHttpRequest(
+            "GET", "http://www.amazon.com/robots.txt", kMobileUserAgent, {}, {}, 15);
+        report.Add(native.ok && native.status == 200, "native http www.amazon.com",
+                   "status=" + std::to_string(native.status) +
+                       " ms=" + std::to_string(native.elapsed_ms) +
+                       " bytes=" + std::to_string(native.bytes) +
+                       (native.error.empty() ? "" : " error=" + native.error));
+    }
     {
         const auto native = lunanx::NativeHttpRequest(
             "GET", "https://api.amazon.com/", kMobileUserAgent, {}, {}, 15);
@@ -420,6 +448,15 @@ void CheckNetwork(Report& report)
                        " bytes=" + std::to_string(native.bytes) +
                        (native.error.empty() ? "" : " error=" + native.error));
     }
+
+    // One line for every option the probes set: a rejection is logged with its
+    // name and code, and a non-zero count here means curl refused part of the
+    // configuration before any transfer was attempted.
+    report.Add(g_probe_setopt_failures == 0, "curl setopt",
+               g_probe_setopt_failures == 0
+                   ? "all accepted"
+                   : g_probe_setopt_last + " failed=" +
+                         std::to_string(g_probe_setopt_failures));
 }
 
 void CheckTlsStack(Report& report)
@@ -485,6 +522,12 @@ void CheckCurl(Report& report)
                   static_cast<unsigned int>(info->features),
                   (info->features & CURL_VERSION_SSL) != 0 ? 1 : 0);
     report.Ok("curl features", features);
+
+    // Alpha 7 verified this only at boot, so the report the tester sends never
+    // carried its code. It is idempotent and cheap; ask it here too.
+    const CURLcode global = curl_global_init(CURL_GLOBAL_DEFAULT);
+    report.Add(global == CURLE_OK, "curl_global_init",
+               "code=" + std::to_string(static_cast<int>(global)));
 
     CURL* raw = curl_easy_init();
     report.Add(raw != nullptr, "curl_easy_init", raw ? "ok" : "null");
