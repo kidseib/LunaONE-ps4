@@ -6,7 +6,9 @@ Install the release package with the console's homebrew package installer. Open 
 
 ## Build on Linux
 
-Install Clang/LLVM, CMake 3.25 or newer, Ninja, Make, GCC, ImageMagick, curl, OpenSSL 1.1 for the SDK package tool, and OpenOrbis. The SDK release must include the Linux packaging tools and sample runtime files. Set `OO_PS4_TOOLCHAIN` to the SDK directory.
+Install Clang/LLVM, CMake 3.25 or newer, Ninja, Make, GCC, ImageMagick 7, curl, OpenSSL 1.1 for the SDK package tool, and OpenOrbis. Use the Linux `toolchain-llvm-18.tar.gz` archive from [OpenOrbis v0.5.4](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/tag/v0.5.4). Its SHA-256 is `3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526`. Set `OO_PS4_TOOLCHAIN` to the extracted `OpenOrbis/PS4Toolchain` directory.
+
+`PkgTool.Core` runs on Linux and needs OpenSSL 1.1 on the build host. On systems without it, point `LD_LIBRARY_PATH` at a private directory with compatible host libraries from the distribution. The app's HTTPS implementation uses the separately built PS4 Mbed TLS library.
 
 From the repository root, run the following commands.
 
