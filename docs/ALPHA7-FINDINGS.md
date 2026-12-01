@@ -136,7 +136,7 @@ OpenOrbis 0.5.4's musl declares `mode_t` as a 32-bit `unsigned int`, but the
 PS4 kernel is FreeBSD 9 derived and stores a 16-bit `st_mode` in a 120-byte
 `struct stat`. libc's `stat()`/`fstat()` pass the kernel structure through
 unconverted, so with the wide type **every field after `st_mode` is read eight
-days late**: `st_size` reads `st_blocks`, `st_uid` reads `st_gid`.
+bytes late**: `st_size` reads `st_blocks`, `st_uid` reads `st_gid`.
 `Ship of Harkinian`'s PS4 port documents this from hardware (`ZIP_ER_NOZIP` on
 every archive because the seek used the wrong size) and fixes it by narrowing
 `mode_t` before any system header.
@@ -201,7 +201,9 @@ once, at boot.
 
 1. Install `LunaONE-PS4-alpha.7.pkg`.
 2. Start LunaONE. On the first screen press **Square** (self-check). No account
-   is used and no user data is changed.
+   is used; the run writes and removes probe files, writes journal lines, and
+   may create the `LunaONE` folder on a stick it can see. Nothing else is
+   touched.
 3. Let it finish (up to a minute on a slow network). Page 1 lists failures only
    and says when more follow; **Cross** shows the next page of the full log,
    **Square** the previous, **Triangle** reruns, **Circle** leaves.
