@@ -129,10 +129,14 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
                 if (now >= next_report)
                 {
                     const auto stats = session->Stats();
+                    // Dropped picture units and the backend are what separates a
+                    // network stall from a decoder stall in a console log.
                     lunanx::LogRuntimeEvent("ps4", "playback_progress", "frames=" + std::to_string(displayed) +
                         " video_rtp=" + std::to_string(stats.video_rtp_packets) +
+                        " video_dropped=" + std::to_string(stats.video_units_dropped) +
                         " audio_rtp=" + std::to_string(stats.audio_packets) +
-                        " gamepad_changes=" + std::to_string(stats.gamepad_changes));
+                        " gamepad_changes=" + std::to_string(stats.gamepad_changes) +
+                        " backend=" + decoder->Backend());
                     next_report = now + 5s;
                 }
                 std::this_thread::sleep_for(2ms);
