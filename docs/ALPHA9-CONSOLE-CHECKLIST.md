@@ -1,8 +1,10 @@
 # Alpha 9 console checklist - physical PS4, firmware 14.020.001
 
-Build `LunaONE-PS4-alpha.9.pkg` from commit `12cc23f` (the release notes
-carry its SHA256). Install it with the usual PKG installer, then run LunaONE
-from the home screen.
+Install `LunaONE-PS4-alpha.9.pkg` with the usual PKG installer, then run LunaONE
+from the home screen. The release's `build-commit.txt` names the exact source
+commit the package was built from (this checklist is part of that commit), and
+`LunaONE-PS4-alpha.9.pkg.sha256` beside it carries the checksum to compare after
+downloading.
 
 The runtime log needs no filesystem access on the console: the app writes
 `/data/lunaone/ps4-runtime.log` and offers to copy it to a USB stick
