@@ -13,13 +13,15 @@ ended the process.
 
 ### Diagnosis
 
-- **The process died inside decoder initialization, not in audio or the
-  network.** The journal's last two lines are `playback_start` and
-  `audio_ready`; the next statement in `app/ps4/playback.hpp` is
-  `CreateVideoDecoder`, and neither `decoder_ready` nor any error followed. A
-  native fault in a firmware call or a thread it starts cannot be caught by
-  C++, which is exactly why the log ends without an exception or a shutdown
-  line.
+- **The last step that completed was the audio device; the next statement is
+  decoder creation, and nothing from it appeared.** The journal's last two lines
+  are `playback_start` and `audio_ready`; in the Alpha 11 order the following
+  statement in `app/ps4/playback.hpp` is `CreateVideoDecoder`, and neither
+  `decoder_ready` nor any error followed. A native fault in a firmware call or a
+  thread it starts cannot be caught by C++, which is why the log ends without an
+  exception or a shutdown line. This does not by itself exclude an asynchronous
+  fault in the audio worker, which Alpha 11 started before the decoder; Alpha 12
+  creates the decoder first, so the same window now contains decoder code only.
 - **LunaONE was missing two things PSBox does before its first decoder call.**
   PSBox (`src/media/hw_decoder_ps4.cpp`, GPL-3.0-or-later, adapted under
   GPL-3.0) loads the VIDEODEC2 sysmodule and its internal worker module first,
@@ -39,7 +41,7 @@ ended the process.
 ### Fixed
 
 - **Playback is a staged sequence with before/after breadcrumbs.**
-  `stream/PlaybackStartup.hpp` runs renderer, audio and decoder (then session and
+  `stream/PlaybackStartup.hpp` runs renderer, decoder, audio (then session and
   start) in order, logs `playback_stage stage=... phase=begin|end|failed|cleanup`
   and, on failure, undoes every completed step in reverse. The console cannot
   catch a native fault, so each risky decoder call also writes its name to
@@ -47,12 +49,19 @@ ended the process.
   `decoder_compute_query`, `decoder_compute_alloc`, `decoder_compute_queue`,
   `decoder_query`, `decoder_memory`, `decoder_create`, `decoder_inputs`,
   `decoder_frames` are all named in the journal (`decoder_stage`) and on disk.
-- **A crash no longer repeats forever.** On the next start the marker is read,
-  logged as `playback_crash_recovered stage=... count=N`, and a decoder-stage
-  crash switches the install to software decoding
+  The first firmware decode is bracketed the same way as
+  `decoder_first_decode`, and the marker stays until a picture comes out: the
+  call after creation is the next place that can kill the process, and a marker
+  that was cleared as soon as the call returned would learn nothing.
+- **A crash no longer repeats forever, and an old one no longer counts.** On
+  the next start the marker is read, logged as
+  `playback_crash_recovered stage=... count=N`, and a decoder-stage crash
+  switches the install to software decoding
   (`playback_safe_mode decoder=software`), so the console can play without a
   menu the tester cannot reach. The record is reset when the first video frame
-  is presented.
+  is presented. A marker that carries a different build identity is reported as
+  `playback_crash_stale` and dropped instead of escalated, so Alpha 11's decoder
+  crash cannot force software decoding in this build - which changed that path.
 - **Selectable diagnostic modes.** Square on the catalog cycles automatic /
   hardware-only / software-only and saves it. Software never loads
   libSceVideodec2, so a console whose hardware path is the fault can still play;
@@ -68,12 +77,14 @@ ended the process.
   in software safe mode rather than re-entering the path that crashed.
 - **The console's broken monotonic clock is repaired at the libc boundary.**
   `app/ps4/dns.c` now provides `__wrap_clock_gettime` (linked with
-  `--wrap=clock_gettime`): `CLOCK_MONOTONIC` is served from `CLOCK_REALTIME`,
-  clamped so it never moves backwards. TLS/connect timeouts, region latency,
-  session provisioning, keyframe retries, decoder queue age, the audio jitter
-  hold and UI animation are all written against `std::chrono::steady_clock`, so
-  repairing the symbol repairs every one of them at once, instead of relying on
-  each call site being found.
+  `--wrap=clock_gettime`): the monotonic family - `CLOCK_MONOTONIC`,
+  `_RAW`, `_PRECISE`, `_FAST` and `CLOCK_UPTIME*` where the headers define
+  them - is served from `CLOCK_REALTIME`, clamped so it never moves backwards,
+  with `EINVAL` for a null result pointer instead of a silent `-1`. TLS/connect
+  timeouts, region latency, session provisioning, keyframe retries, decoder
+  queue age, the audio jitter hold and UI animation are all written against
+  `std::chrono::steady_clock`, so repairing the symbol repairs every one of them
+  at once, instead of relying on each call site being found.
 - **One clock, also as a type.** `core/platform_clock.hpp` applies the same rule
   explicitly: the wall clock on PS4, clamped, and `steady_clock` on the host.
   Playback progress, the decoder queue age and the self-tests name it directly,
@@ -84,6 +95,11 @@ ended the process.
   measured by `std::chrono::steady_clock`, evidence) sit next to the existing
   `clock steady` probe, so the console report shows whether the wrapper took
   effect without needing the journal.
+- **A reset asks for a keyframe.** A decoder reset (queue overflow, decode
+  error) used to leave the keyframe gate closed, so the next unit was a delta
+  frame that failed and reset again; it now requests an IDR, and an access unit
+  larger than the input slot is counted and named once
+  (`decoder_unit_too_large`) instead of disappearing.
 - **A failing play returns to the catalog with the reason.** The message names
   the stage (`Playback could not start (decoder): ...`), the journal records
   `playback_init_failed stage=... reason=...`, and all partially created objects
@@ -92,10 +108,11 @@ ended the process.
 ### Verified here
 
 - Host: 24/24 `ctest` pass, including three new tests:
-  `playback_startup` (order, failure isolation, reverse cleanup, thread-start
-  failure, throwing undo, observer events), `playback_stage` (marker survives,
-  consecutive count, stage change, reset, normalisation) and `platform_clock`
-  (monotonic advance, expired/future deadlines, sub-millisecond resolution).
+  `playback_startup` (decoder-before-audio order, failure isolation, reverse
+  cleanup, thread-start failure, throwing undo, observer events),
+  `playback_stage` (marker survives, consecutive count, stage change, stale-build
+  drop, reset, normalisation) and `platform_clock` (monotonic advance,
+  expired/future deadlines, sub-millisecond resolution).
 - PS4: CI cross-compiles the app and builds the PKG; that is a build result,
   not gameplay.
 
