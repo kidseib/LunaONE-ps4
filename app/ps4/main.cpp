@@ -4,10 +4,12 @@
 #include "core/app_paths.hpp"
 #include "core/ascii_text.hpp"
 #include "core/i18n.hpp"
+#include "core/playback_preferences.hpp"
 #include "core/runtime_journal.hpp"
 #include "core/text_wrap.hpp"
 #include "luna/amazon_auth.hpp"
 #include "luna/entitlement_policy.hpp"
+#include "luna/luna_client.hpp"
 #include "luna/recent_games.hpp"
 
 #include "diagnostics.hpp"
@@ -242,10 +244,16 @@ std::string MarketLabel(const AmazonMarket& market)
     return lunanx::AsciiText(market.native_name) + " (amazon." + market.domain + ")";
 }
 
-std::string ChooseMarket(VideoOut& display, Controller& controller)
+// The country picker starts on |initial_code| so a preference or a saved
+// account is preselected; a new installation therefore opens on amazon.com.
+std::string ChooseMarket(VideoOut& display, Controller& controller, const std::string& initial_code)
 {
     const auto& markets = AmazonMarkets();
+    const std::string current = ResolveMarketCode("", initial_code);
     std::size_t selected = 0;
+    for (std::size_t index = 0; index < markets.size(); ++index)
+        if (markets[index].code == current)
+            selected = index;
     std::uint16_t previous = 0;
     for (;;)
     {
@@ -444,7 +452,8 @@ void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
 
 // One screen before any account work. The self-check is reachable without an
 // account, a writable directory or a working network, which is the whole point
-// of a diagnostic build.
+// of a diagnostic build. Triangle changes the stored Amazon country, so a
+// mistake made before sign-in is fixable without reinstalling.
 void Run(VideoOut& display, Controller& controller)
 {
     for (;;)
@@ -457,6 +466,7 @@ void Run(VideoOut& display, Controller& controller)
         Screen(display, {"LunaONE " LUNAONE_PS4_BUILD,
                          "Cross: sign in to Amazon",
                          "Square: run self-check (no account needed)",
+                         "Triangle: choose Amazon country",
                          "Circle: exit"});
         std::uint16_t pressed = 0;
         while ((pressed = Pressed(controller, previous)) == 0)
@@ -468,6 +478,20 @@ void Run(VideoOut& display, Controller& controller)
             ShowSelfCheck(display, controller, false);
             continue;
         }
+        if (pressed & kY)
+        {
+            auto preferences = lunanx::LoadPlaybackPreferences();
+            const auto market = ChooseMarket(display, controller, preferences.market);
+            preferences.market = market;
+            const bool stored = lunanx::SavePlaybackPreferences(preferences);
+            LogRuntimeEvent("ps4", "market_selected",
+                            "market=" + market + " saved=" + (stored ? "1" : "0"));
+            if (!stored)
+                ShowMessage(display, controller, "Couldn't save the Amazon country",
+                            "The country applies to this run only. Sign in with it now, "
+                            "or choose it again next time.", false);
+            continue;
+        }
         if (pressed & kA)
             break;
     }
@@ -476,122 +500,174 @@ void Run(VideoOut& display, Controller& controller)
 
 void RunSignIn(VideoOut& display, Controller& controller)
 {
-    DeviceRegistration registration;
-    bool saved = AmazonAuth::Load(registration);
-    if (saved)
-    {
-        Screen(display, {"LunaONE", "An Amazon account is saved",
-                         "Cross: sign in    Triangle: use another account    Circle: exit"});
-        std::uint16_t previous = 0;
-        for (;;)
-        {
-            const auto buttons = Pressed(controller, previous);
-            if (buttons & kB) return;
-            if (buttons & kA) break;
-            if (buttons & kY)
-            {
-                saved = false;
-                break;
-            }
-            std::this_thread::sleep_for(12ms);
-        }
-    }
-    LogRuntimeEvent("ps4", saved ? "saved_signin_loaded" : "device_signin_selected");
-    if (!saved)
-    {
-        const auto market = ChooseMarket(display, controller);
-        // The market decides which Amazon store answers; a sign-in failure is
-        // only diagnosable if the log says which one was chosen.
-        LogRuntimeEvent("ps4", "market_selected", "market=" + market);
-        Screen(display, {"LunaONE", "Requesting an Amazon sign-in code..."});
-        registration = AmazonAuth::SignInWithCode(market, [&](const DeviceCodeChallenge& challenge) {
-            LogRuntimeEvent("ps4", "device_code_received");
-            Screen(display, {"LunaONE", "Open this address on your phone or another browser",
-                             challenge.verification_url, "Enter this code", challenge.user_code,
-                             "Circle: cancel"});
-        }, [&] {
-            GamepadState pad;
-            controller.Read(pad);
-            return (pad.buttons & kB) != 0;
-        });
-        if (!AmazonAuth::Save(registration))
-        {
-            try { AmazonAuth::Deregister(registration); } catch (const std::exception&) {}
-            throw std::runtime_error("Couldn't save Amazon sign-in");
-        }
-        LogRuntimeEvent("ps4", "device_signin_saved");
-    }
-
+    // The UI and every auth message are English; set it before the first error
+    // so a refused sign-in is not reported in the previous language.
     lunanx::SetUiLanguage("en");
-    CookieJar cookies;
-    cookies.SetCookies(registration.cookies);
-    LunaClient client(std::move(cookies), std::move(registration));
-    Screen(display, {"LunaONE", "Signing in and loading your games..."});
-    LogRuntimeEvent("ps4", "account_signin_start");
-    client.SignIn();
-    LogRuntimeEvent("ps4", "account_signin_ok");
-    std::vector<Game> games;
-    std::set<std::string> keys;
-    for (const auto& shelf : client.FetchShelves())
-        for (const auto& game : shelf.games)
-            if (IsIncludedInPlan(game, client.Plan()) && InsertGameKeys(keys, game)) games.push_back(game);
-    LogRuntimeEvent("ps4", "catalog_received", "games=" + std::to_string(games.size()));
-    if (games.empty()) throw std::runtime_error("No playable games were found on your Luna account");
-
-    std::size_t selected = 0;
-    std::uint16_t previous = 0;
-    auto settings = lunanx::LoadPlaybackPreferences();
-    for (;;)
+    for (int attempt = 0; attempt != 2; ++attempt)
     {
-        const auto position = std::to_string(selected + 1) + " / " + std::to_string(games.size());
-        Screen(display, {"LunaONE", position, games[selected].title,
-                         "Left / Right: select    Cross: play    Circle: exit",
-                         settings.audio ? "Triangle: mute game audio" : "Triangle: enable game audio"});
+        auto preferences = lunanx::LoadPlaybackPreferences();
+        DeviceRegistration registration;
+        bool saved = AmazonAuth::Load(registration);
+        if (saved)
+        {
+            Screen(display, {"LunaONE " LUNAONE_PS4_BUILD,
+                             "Saved account: " + MarketLabel(FindAmazonMarket(registration.market_code)),
+                             "Cross: use this account    Triangle: change country",
+                             "Circle: exit"});
+            std::uint16_t previous = 0;
+            for (;;)
+            {
+                const auto buttons = Pressed(controller, previous);
+                if (buttons & kB) return;
+                if (buttons & kA) break;
+                if (buttons & kY)
+                {
+                    AmazonAuth::Erase();
+                    LogRuntimeEvent("ps4", "saved_signin_erased");
+                    saved = false;
+                    break;
+                }
+                std::this_thread::sleep_for(12ms);
+            }
+        }
+        if (!saved)
+        {
+            const auto market = ChooseMarket(display, controller, preferences.market);
+            preferences.market = market;
+            if (!lunanx::SavePlaybackPreferences(preferences))
+                LogRuntimeEvent("ps4", "market_preference_save_failed", "market=" + market);
+            // The market decides which Amazon store answers; a sign-in failure is
+            // only diagnosable if the log says which one was chosen.
+            LogRuntimeEvent("ps4", "market_selected", "market=" + market);
+            Screen(display, {"LunaONE", "Requesting an Amazon sign-in code..."});
+            std::string activation_code;
+            std::string activation_url;
+            registration = AmazonAuth::SignInWithCode(market,
+                [&](const DeviceCodeChallenge& challenge) {
+                    activation_code = challenge.user_code;
+                    activation_url = challenge.verification_url;
+                    const int minutes = std::max(1, (challenge.expires_in_seconds + 59) / 60);
+                    LogRuntimeEvent("ps4", "device_code_received",
+                                    "market=" + market + " expires_min=" + std::to_string(minutes));
+                    Screen(display, {"LunaONE", "1. On a phone or PC, open", activation_url,
+                                     "2. Enter this code", activation_code,
+                                     "Waiting for approval - expires in " + std::to_string(minutes) + " min",
+                                     "Circle: cancel"});
+                },
+                [&] {
+                    GamepadState pad;
+                    controller.Read(pad);
+                    return (pad.buttons & kB) != 0;
+                },
+                [&](int poll_attempt, int seconds_left) {
+                    if (activation_code.empty()) return;
+                    const int minutes = std::max(0, (seconds_left + 59) / 60);
+                    Screen(display, {"LunaONE", "Waiting for Amazon approval...",
+                                     "Code " + activation_code + " on " + activation_url,
+                                     "Check " + std::to_string(poll_attempt) + " - " +
+                                         std::to_string(minutes) + " min left",
+                                     "Circle: cancel"});
+                });
+            if (!AmazonAuth::Save(registration))
+            {
+                try { AmazonAuth::Deregister(registration); } catch (const std::exception&) {}
+                throw std::runtime_error("Couldn't save Amazon sign-in");
+            }
+            LogRuntimeEvent("ps4", "device_signin_saved", "market=" + registration.market_code);
+        }
+
+        const std::string market_code = registration.market_code;
+        lunanx::SetUiLanguage("en");
+        CookieJar cookies;
+        cookies.SetCookies(registration.cookies);
+        LunaClient client(std::move(cookies), std::move(registration));
+        Screen(display, {"LunaONE", "Signing in and loading your games..."});
+        LogRuntimeEvent("ps4", "account_signin_start", "market=" + market_code);
+        try
+        {
+            client.SignIn();
+        }
+        catch (const SignInRequired&)
+        {
+            // A saved device Amazon no longer accepts is not an application
+            // fault: erase it and let the player pick a country and sign in.
+            if (!saved)
+                throw;
+            AmazonAuth::Erase();
+            LogRuntimeEvent("ps4", "saved_signin_rejected");
+            ShowMessage(display, controller, "The saved Amazon sign-in has expired",
+                        "Choose your country and sign in again. Nothing else was changed.", false);
+            continue;
+        }
+        LogRuntimeEvent("ps4", "account_signin_ok");
+        std::vector<Game> games;
+        std::set<std::string> keys;
+        for (const auto& shelf : client.FetchShelves())
+            for (const auto& game : shelf.games)
+                if (IsIncludedInPlan(game, client.Plan()) && InsertGameKeys(keys, game)) games.push_back(game);
+        LogRuntimeEvent("ps4", "catalog_received", "games=" + std::to_string(games.size()));
+        if (games.empty())
+            throw std::runtime_error(
+                "No playable games were found on this Luna account. Check that the account "
+                "has Luna in " + MarketLabel(FindAmazonMarket(market_code)) +
+                ". Triangle on the sign-in screen changes the country.");
+
+        std::size_t selected = 0;
+        std::uint16_t previous = 0;
+        auto settings = lunanx::LoadPlaybackPreferences();
         for (;;)
         {
-            const auto buttons = Pressed(controller, previous);
-            if (buttons & kB) return;
-            if (buttons & kDpadLeft)
+            const auto position = std::to_string(selected + 1) + " / " + std::to_string(games.size());
+            Screen(display, {"LunaONE", position, games[selected].title,
+                             "Left / Right: select    Cross: play    Circle: exit",
+                             settings.audio ? "Triangle: mute game audio" : "Triangle: enable game audio"});
+            for (;;)
             {
-                selected = (selected + games.size() - 1) % games.size();
-                break;
-            }
-            if (buttons & kDpadRight)
-            {
-                selected = (selected + 1) % games.size();
-                break;
-            }
-            if (buttons & kY)
-            {
-                auto changed = settings;
-                changed.audio = !changed.audio;
-                if (lunanx::SavePlaybackPreferences(changed))
-                    settings = std::move(changed);
-                else
+                const auto buttons = Pressed(controller, previous);
+                if (buttons & kB) return;
+                if (buttons & kDpadLeft)
                 {
-                    LogRuntimeEvent("ps4", "audio_setting_save_failed");
-                    ShowMessage(display, controller, "Couldn't save the audio setting",
-                                "The audio setting was not written to the LunaONE folder.", false);
-                    previous = 0;
+                    selected = (selected + games.size() - 1) % games.size();
+                    break;
                 }
-                break;
-            }
-            if (buttons & kA)
-            {
-                Screen(display, {"Launching", games[selected].title, "L3 + R3 + R1: stop stream"});
-                try { Play(client, games[selected], display, controller, {}); }
-                catch (const std::exception& error)
+                if (buttons & kDpadRight)
                 {
-                    LogRuntimeEvent("ps4", "playback_failed", error.what());
-                    ShowMessage(display, controller, "Luna stream ended", error.what(), false);
+                    selected = (selected + 1) % games.size();
+                    break;
                 }
-                GamepadState pad;
-                controller.Read(pad);
-                previous = pad.buttons;
-                break;
+                if (buttons & kY)
+                {
+                    auto changed = settings;
+                    changed.audio = !changed.audio;
+                    if (lunanx::SavePlaybackPreferences(changed))
+                        settings = std::move(changed);
+                    else
+                    {
+                        LogRuntimeEvent("ps4", "audio_setting_save_failed");
+                        ShowMessage(display, controller, "Couldn't save the audio setting",
+                                    "The audio setting was not written to the LunaONE folder.", false);
+                        previous = 0;
+                    }
+                    break;
+                }
+                if (buttons & kA)
+                {
+                    Screen(display, {"Launching", games[selected].title, "L3 + R3 + R1: stop stream"});
+                    try { Play(client, games[selected], display, controller, {}); }
+                    catch (const std::exception& error)
+                    {
+                        LogRuntimeEvent("ps4", "playback_failed", error.what());
+                        ShowMessage(display, controller, "Luna stream ended", error.what(), false);
+                    }
+                    GamepadState pad;
+                    controller.Read(pad);
+                    previous = pad.buttons;
+                    break;
+                }
+                std::this_thread::sleep_for(12ms);
             }
-            std::this_thread::sleep_for(12ms);
         }
+        return;
     }
 }
 }
