@@ -1,4 +1,8 @@
-# PS4 console checklist (alpha 8)
+# PS4 console checklist (alpha 8, historical)
+
+> **Alpha 11 uses [`ALPHA11-CONSOLE-CHECKLIST.md`](ALPHA11-CONSOLE-CHECKLIST.md).**
+> This page is kept for the alpha 8 build and its package names; its install and
+> activation steps do not describe the current package.
 
 One session, one package, as many subsystems as possible. The first section is
 new and is the important one: alpha 8 can diagnose itself on screen, without an

@@ -39,9 +39,19 @@ int main()
     assert(SanitizeRuntimeUrl("https://api.amazon.com?token=x") ==
            "https://api.amazon.com");
 
+    // Persisted detail is scheme-free: the readable-journal verifier rejects
+    // any "://" so a token-bearing URL cannot hide there. This is the exact
+    // shape every http operation line uses.
+    assert(SanitizeRuntimeEndpoint(
+               "https://api.amazon.com/auth/create/codepair?token=secret&x=1") ==
+           "api.amazon.com/auth/create/codepair");
+    assert(SanitizeRuntimeEndpoint("http://luna.amazon.com/gameSession") ==
+           "luna.amazon.com/gameSession");
+    assert(SanitizeRuntimeEndpoint("device_code 1234") == "device_code 1234");
+
     // Logging before initialization must not crash or allocate a file.
     LogRuntimeEvent("ps4", "preinit", "value=1");
-    EndRuntimeOperation(7, "http", "GET", "ok", "url=https://api.amazon.com/x");
+    EndRuntimeOperation(7, "http", "GET", "ok", "url=api.amazon.com/x");
 
     return 0;
 }

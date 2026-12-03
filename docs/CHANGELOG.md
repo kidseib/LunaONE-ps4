@@ -49,6 +49,12 @@ activation screen stalled.
   timing. `auth` is now an explicit safe category in one shared policy, and the
   transport-error line records only `error=transport`, never exception or
   server text. A host test pins the category policy.
+- **The public-log self-check agrees with HTTP logging.** The readable journal
+  rejects any `://`, but every HTTP operation line wrote `url=https://...`, so
+  a self-check run after a request reported `public log file ... url=1` and
+  failed. HTTP detail now uses a scheme-free host and path
+  (`SanitizeRuntimeEndpoint`), and a host test pins the shape. The readable
+  copy still keeps the endpoint and status while containing no URL.
 
 ### Verified here
 

@@ -284,6 +284,15 @@ std::string SanitizeRuntimeUrl(const std::string& url)
     return SingleLine(sanitized);
 }
 
+std::string SanitizeRuntimeEndpoint(const std::string& url)
+{
+    std::string endpoint = SanitizeRuntimeUrl(url);
+    const auto scheme = endpoint.find("://");
+    if (scheme != std::string::npos)
+        endpoint.erase(0, scheme + 3);
+    return endpoint;
+}
+
 void InitializeRuntimeJournal(const std::string& app_version)
 {
     std::lock_guard<std::mutex> lock(g_runtime_log_mutex);

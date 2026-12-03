@@ -23,8 +23,11 @@ Press **Square** on the first screen, let it finish, and press **Circle**.
     the real sleeper, not the injected test sleeper; if `wall_s=0` the sleep is
     a no-op, and Alpha 11 must not be trusted even though it no longer reads a
     clock.
-- Send the full self-check block, including the one line that still fails and
-  its event name.
+- `selfcheck_public_log_file` must now pass after a sign-in attempt. Alpha 10's
+  `url=1` contradiction (HTTP detail carried `https://`, while the readable
+  journal rejected every scheme) is fixed; if it still reports `url=1`, send
+  that line before signing in. Send the full self-check block, including any
+  line that still fails and its event name.
 
 ## 2. Polling starts with the code
 

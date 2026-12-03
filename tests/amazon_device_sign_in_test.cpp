@@ -68,6 +68,7 @@ void LogRuntimeEvent(const std::string&, const std::string&, const std::string& 
     assert(detail.find("test-private") == std::string::npos);
     assert(detail.find("test-refresh") == std::string::npos);
     assert(detail.find("test-cookie") == std::string::npos);
+    assert(detail.find("ABCDE") == std::string::npos);
     // The readable journal is rejected if it contains "://". Auth detail is
     // persisted on PS4, so no scheme may appear here even in a verify host.
     assert(detail.find("://") == std::string::npos);

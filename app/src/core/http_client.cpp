@@ -205,8 +205,12 @@ HttpResponse HttpClient::Request(
     const bool journal_request = !artwork_request && !session_poll_request;
     const auto started_at = std::chrono::steady_clock::now();
     const std::string safe_url = SanitizeRuntimeUrl(url);
+    // Journal detail must stay scheme-free: VerifyReadableRuntimeLog rejects
+    // the readable copy if it contains "://" at all. The message still uses
+    // safe_url so a person sees the full endpoint.
+    const std::string journal_url = SanitizeRuntimeEndpoint(url);
     const std::uint64_t operation_id = journal_request
-        ? BeginRuntimeOperation("http", method, "url=" + safe_url)
+        ? BeginRuntimeOperation("http", method, "url=" + journal_url)
         : 0;
 
 #ifdef __ORBIS__
@@ -224,7 +228,7 @@ HttpResponse HttpClient::Request(
         if (!native.ok)
         {
             const std::string detail =
-                std::string("transport=native") + " url=" + safe_url +
+                std::string("transport=native") + " url=" + journal_url +
                 " error=" + native.error +
                 " elapsed_ms=" + std::to_string(native.elapsed_ms);
             if (journal_request)
@@ -239,7 +243,7 @@ HttpResponse HttpClient::Request(
         if (journal_request)
             EndRuntimeOperation(
                 operation_id, "http", method, "ok",
-                std::string("transport=native") + " url=" + safe_url +
+                std::string("transport=native") + " url=" + journal_url +
                     " status=" + std::to_string(native.status) +
                     " bytes=" + std::to_string(native.bytes) +
                     " tls=" + std::to_string(native.verify) +
@@ -330,7 +334,7 @@ HttpResponse HttpClient::Request(
             " verify=" + std::to_string(verify_result) + " socket=" + std::to_string(socket_error));
 #endif
         std::ostringstream detail;
-        detail << "url=" << safe_url
+        detail << "url=" << journal_url
                << " curl_code=" << static_cast<int>(result)
                << " curl_error=" << curl_easy_strerror(result)
                << " ssl_verify=" << verify_result
@@ -368,7 +372,7 @@ HttpResponse HttpClient::Request(
     {
         EndRuntimeOperation(
             operation_id, "http", method, "ok",
-            "url=" + safe_url +
+            "url=" + journal_url +
             " status=" + std::to_string(status_code) +
             " bytes=" + std::to_string(response_body.size()) +
             " elapsed_ms=" + std::to_string(elapsed_ms));

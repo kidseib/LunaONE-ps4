@@ -39,6 +39,10 @@ void EndRuntimeOperation(
     const std::string& detail = {});
 
 std::string SanitizeRuntimeUrl(const std::string& url);
+// The same sanitized host and path without a scheme. The readable journal is
+// rejected if it contains "://" at all, so http detail must use this form;
+// error messages shown to a person can keep using SanitizeRuntimeUrl.
+std::string SanitizeRuntimeEndpoint(const std::string& url);
 const std::string& RuntimeJournalPath();
 
 // Mirrors the journal into a directory another title can read. The private
