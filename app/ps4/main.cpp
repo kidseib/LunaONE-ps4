@@ -500,7 +500,7 @@ void Run(VideoOut& display, Controller& controller)
         else
             menu.push_back("Triangle: choose Amazon country");
         menu.push_back("Circle: exit");
-        Screen(display, menu);
+        DrawLines(display, menu);
         std::uint16_t pressed = 0;
         while ((pressed = Pressed(controller, previous)) == 0)
             std::this_thread::sleep_for(12ms);
