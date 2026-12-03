@@ -260,10 +260,13 @@ bool LoadDecoderModules(std::string* detail)
             "/system/common/lib/libSceVdecwrap.sprx"};
         for (const char* library : kDecoderLibraries)
         {
-            // libkernel's own signature: the sixth argument receives the
-            // module's result word; this build does not read it.
+            // libkernel's signature: the sixth argument receives the module's
+            // result word. It is a real pointer, not null: this is the rescue
+            // path, and a kernel write through a null pointer would turn a
+            // failed load into the crash it is meant to avoid.
+            int module_result = 0;
             const std::uint32_t loaded =
-                sceKernelLoadStartModule(library, 0, nullptr, 0, nullptr, nullptr);
+                sceKernelLoadStartModule(library, 0, nullptr, 0, nullptr, &module_result);
             const std::string name(library);
             log += " " + name.substr(name.find_last_of('/') + 1) + "=" + std::to_string(loaded);
             if (loaded == 0 || loaded == 0x80020002u)
@@ -422,7 +425,7 @@ class Ps4HardwareDecoder final : public VideoDecoder
         if (first_decode_marked_)
         {
             first_decode_marked_ = false;
-            ClearPlaybackStage();
+            ClearPlaybackStageIf("decoder_first_decode");
         }
     }
 
@@ -653,6 +656,10 @@ class Ps4HardwareDecoder final : public VideoDecoder
                     "bytes=" + std::to_string(unit.bytes.size()) +
                     " limit=" + std::to_string(kInputSlotBytes));
             }
+            // The unit is a keyframe the decoder still has not seen, so the
+            // gate has to stay closed: decoding the delta frames that follow a
+            // dropped IDR would only spend the error budget.
+            needs_idr_ = true;
             CountUnitWithoutPicture();
             return;
         }
@@ -663,9 +670,11 @@ class Ps4HardwareDecoder final : public VideoDecoder
         // here is attributed to `decoder_first_decode` and selects safe mode.
         if (!first_decode_marked_ && !first_picture_seen_)
         {
-            first_decode_marked_ = true;
-            MarkPlaybackStage("decoder_first_decode");
-            LogRuntimeEvent("video", "decoder_stage", "stage=decoder_first_decode phase=begin");
+            // Only when the marker is idle: `start` may still be running, and
+            // its marker is what a fault in Start must be blamed on.
+            first_decode_marked_ = MarkPlaybackStageIfIdle("decoder_first_decode");
+            if (first_decode_marked_)
+                LogRuntimeEvent("video", "decoder_stage", "stage=decoder_first_decode phase=begin");
         }
 
         auto& input_slot = input_slots_[input_slot_];
@@ -754,7 +763,7 @@ class Ps4HardwareDecoder final : public VideoDecoder
             first_decode_marked_ = false;
             first_picture_seen_ = true;
             LogRuntimeEvent("video", "decoder_stage", "stage=decoder_first_decode phase=end");
-            ClearPlaybackStage();
+            ClearPlaybackStageIf("decoder_first_decode");
         }
         std::lock_guard lock(mutex_);
         if (unit.generation == generation_) latest_ = std::move(decoded);
@@ -793,7 +802,7 @@ class Ps4HardwareDecoder final : public VideoDecoder
         if (first_decode_marked_)
         {
             first_decode_marked_ = false;
-            ClearPlaybackStage();
+            ClearPlaybackStageIf("decoder_first_decode");
         }
         if (decoder_)
         {
