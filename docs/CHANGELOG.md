@@ -23,21 +23,32 @@ activation screen stalled.
   clock.
 - **The first poll is immediate.** The code on screen and the first registration
   request now happen together, then each Amazon interval; approval can no longer
-  sit unseen behind a delay.
+  sit unseen behind a delay. A `slow_down` reply is classified as a retry with a
+  longer delay instead of a refusal, so a server that wants the first poll later
+  does not abort an otherwise valid sign-in.
 - **The screen shows liveness.** Elapsed seconds and the attempt number update
   every second while waiting, and the remaining minutes count down; a long
   backoff no longer looks like the Alpha 10 freeze.
-- **Cancellation and expiry are explicit.** Circle wins before a request, an
-  expired code is not polled again, and transport failures are journalled
-  (`device_code_poll_error`) instead of disappearing. The poll request now
+- **Cancellation and expiry are explicit.** Circle wins before a request, no
+  new poll starts once the code's lifetime is used up, and transport failures
+  are journalled (`device_code_poll_error`) instead of disappearing. The
+  lifetime is reduced by the tick waits and by wall-clock time spent inside a
+  request, so a slow request cannot silently overrun it. The poll request now
   times out in 5 s connect / 10 s total (was 10/20), so a dead connection
   cannot freeze the code screen for 20 s before the heartbeat resumes.
 - **Every self-check verdict has its own event name** (`selfcheck_<label>`),
-  ending the bare `event=selfcheck` lines. Two probes were added:
+  ending the bare `event=selfcheck` lines. A repeated label gets a numeric
+  suffix instead of merging two checks under one event. Two probes were added:
   `clock steady` (`steady_ms` vs `wall_s`) and `poll pacing` (the real 100 ms
   sleep path, one second of wall time and the per-second callback). A frozen or
   wrong-rate clock, and a broken sleep, now show up in the self-check instead of
   being inferred from a stalled sign-in.
+- **The poll evidence survives the PS4 journal.** PS4 diagnostics previously
+  persisted detail only for the `ps4` and `http` categories; every `auth` line
+  would have been written as a bare event name with no attempt, status or
+  timing. `auth` is now an explicit safe category in one shared policy, and the
+  transport-error line records only `error=transport`, never exception or
+  server text. A host test pins the category policy.
 
 ### Verified here
 
@@ -45,9 +56,10 @@ activation screen stalled.
   displays the challenge, polls immediately, crosses a 60 s interval as 600
   injected ticks, and returns the approved registration, plus pacing tests for
   tick counts, cancellation and the once-a-second countdown. This exercises
-  `AmazonAuth::SignInWithCode`, the function the PS4 sign-in screen calls; the
-  screen, controller predicate, save and catalog load are not host-testable and
-  remain part of the console checklist.
+  `AmazonAuth::SignInWithCode`, the function the PS4 sign-in screen calls. The
+  screen and controller predicate are not host-testable. `Save`/`Load` and the
+  Luna catalog fetch have separate host tests, but their end-to-end sequence
+  after this approval callback remains part of the console checklist.
 - No authentication, catalog or gameplay success is claimed from these mocked
   tests, and the timing probes are the only proof of the console clock and
   sleep until hardware runs. `docs/ALPHA11-CONSOLE-CHECKLIST.md` is the

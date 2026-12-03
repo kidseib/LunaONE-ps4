@@ -195,6 +195,7 @@ int main()
     assert(ClassifyDeviceCodePoll(200, "", true) == Result::Success);
     assert(ClassifyDeviceCodePoll(401, "Unauthorized", false) == Result::Pending);
     assert(ClassifyDeviceCodePoll(429, "", false) == Result::Retry);
+    assert(ClassifyDeviceCodePoll(400, "slow_down", false) == Result::Retry);
     assert(ClassifyDeviceCodePoll(503, "", false) == Result::Retry);
     assert(ClassifyDeviceCodePoll(403, "Unauthorized", false) == Result::Rejected);
 

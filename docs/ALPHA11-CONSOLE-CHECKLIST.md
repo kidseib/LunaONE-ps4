@@ -41,10 +41,14 @@ event=device_code_wait attempt=1 delay_s=3 remaining_s=600
 ```
 
 Then a new `device_code_poll_start` every few seconds (Amazon's interval is 3 s
-in the US) until approval. The screen must count up
-`Checking approval - N s elapsed, attempt K` and count the minutes down during
-the wait. While a request is in flight it can pause for up to the poll timeout
-(5 s connect / 10 s total, then a retry); a pause longer than that is a bug.
+in the US) until approval. If Amazon answers `slow_down`, the next
+`device_code_wait` is longer and the loop retries instead of failing. The
+screen must count up `Checking approval - N s elapsed, attempt K` and count the
+minutes down during the wait. While a request is in flight it can pause for up
+to the poll timeout (5 s connect / 10 s total, then a retry); a pause longer
+than that is a bug. On PS4 each auth line must carry its `detail=` fields (the
+`auth` category is now persisted); a bare `event=device_code_poll` means the
+logging policy regressed.
 
 ## 3. Approval and catalog
 
@@ -67,8 +71,9 @@ bug.
 Repeat section 2 and press **Circle** while the code is visible. The journal
 must end with `device_code_cancelled` and `device_signin_failed`, the app must
 return to the picker without ending, and no later `device_code_poll` may appear
-for that attempt. A code left untouched must end with `device_code_expired`,
-not a poll after the deadline.
+for that attempt. A code left untouched must end with `device_code_expired`;
+no poll may start after the lifetime budget is used up (tick waits plus wall
+time spent in requests).
 
 ## 5. Report
 

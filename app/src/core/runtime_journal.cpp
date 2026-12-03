@@ -469,10 +469,12 @@ void LogRuntimeEvent(
         " event=" + SingleLine(event);
 #ifdef __ORBIS__
     // Shared code may pass server-provided text and protocol payloads in detail.
-    // PS4 diagnostics persist only locally assembled records: PS4 device values
-    // and the HTTP outcomes, whose URL already lost its query and whose backend
-    // error is reduced to url_redacted before it gets here.
-    if ((category == "ps4" || category == "http") && !detail.empty())
+    // PS4 diagnostics persist only locally assembled records: PS4 device values,
+    // the HTTP outcomes (URL already stripped of its query, backend error
+    // reduced to url_redacted) and the auth poll fields, which are numbers,
+    // market codes, host names and a fixed outcome classification. No code,
+    // token, cookie or response body is ever formatted into an auth line.
+    if (RuntimeJournalPersistsDetail(category) && !detail.empty())
 #else
     if (!detail.empty())
 #endif

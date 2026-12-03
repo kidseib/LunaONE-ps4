@@ -17,6 +17,16 @@ void LogRuntimeEvent(
     const std::string& event,
     const std::string& detail = {});
 
+// PS4 diagnostics persist detail only for categories whose fields are built
+// locally from numbers, market codes and hosts. A server response body, a
+// token, a cookie and a device code never reach these categories. Shared
+// code is not allowed to add a category silently: the policy is one function
+// so the PS4 filter and the host test cannot drift apart.
+inline bool RuntimeJournalPersistsDetail(const std::string& category)
+{
+    return category == "ps4" || category == "http" || category == "auth";
+}
+
 std::uint64_t BeginRuntimeOperation(
     const std::string& category,
     const std::string& operation,

@@ -126,9 +126,11 @@ struct Report
         // Full text on purpose: the decisive fields of a network line (err=, ip=,
         // errno=) sit at the end, and the viewer wraps what does not fit. An
         // earlier build truncated here and lost the reason it was measuring.
-        result.lines.push_back(std::move(line));
+        // The live screen callback must see the text before the string is
+        // moved into the report; it used to receive a moved-from value.
         if (on_line && *on_line)
             (*on_line)(line);
+        result.lines.push_back(std::move(line));
         // The journal is the only artefact when the screen cannot be read, so
         // each verdict is also a log line under its own event name.
         std::string event = EventSlug(result.lines.back());

@@ -130,6 +130,8 @@ int main()
     assert(ClassifyDeviceCodePoll(401, "", false) == Result::Rejected);
     assert(ClassifyDeviceCodePoll(200, "", false) == Result::Rejected);
     assert(ClassifyDeviceCodePoll(429, "", false) == Result::Retry);
+    assert(ClassifyDeviceCodePoll(400, "slow_down", false) == Result::Retry);
+    assert(ClassifyDeviceCodePoll(400, "SlowDown", false) == Result::Retry);
     assert(ClassifyDeviceCodePoll(503, "", false) == Result::Retry);
     assert(ClassifyDeviceCodePoll(403, "Unauthorized", false) == Result::Rejected);
 
@@ -170,6 +172,13 @@ int main()
     Reset(); replies = {Pair(), {-1, "", {}}, {503, "unavailable", {}}, Success()};
     registration = AmazonAuth::SignInWithCode("fr", Challenge, IsCancelled);
     assert(polls == 3 && replies.empty());
+
+    // A slow_down reply is a retry, not a refusal. The first immediate poll can
+    // receive it; the loop must wait and try again instead of aborting.
+    Reset(); replies = {Pair(), {400, R"({"response":{"error":{"code":"slow_down"}}})", {}}, Success()};
+    registration = AmazonAuth::SignInWithCode("fr", Challenge, IsCancelled);
+    assert(registration.refresh_token == "test-refresh");
+    assert(polls == 2 && replies.empty());
 
     Reset(); cancel_on_registration = true; replies = {Pair(), Success()};
     MustFail([] { AmazonAuth::SignInWithCode("fr", Challenge, IsCancelled); });

@@ -28,6 +28,7 @@ LUNANX_SOURCE_ORIGIN(u2d8a9aecfc8f3c8f9e7a, "2d8a9aecfc8f3c8f9e7a")
 #include <cmath>
 #include <cctype>
 #include <cstdio>
+#include <ctime>
 #include <memory>
 #include <random>
 
@@ -375,6 +376,11 @@ DeviceRegistration AmazonAuth::SignInWithCode(
         throw LunaError(Tr("Amazon's sign-in response was incomplete. Try again."));
     const int lifetime = seconds("expires_in", 3600);
     const int interval = seconds("polling_interval_in_seconds", 60);
+    // Wall time is used only to stop polling after the code's lifetime: the
+    // waits themselves are counted in ticks. Journal timestamps prove this
+    // clock advanced during alpha 10's stall, and taking the lower of the two
+    // remaining budgets cannot poll past expiry if one of them is unreliable.
+    const std::time_t wall_started = std::time(nullptr);
     // Sanitised: the market and the two hosts decide a US/other-country bug, and
     // neither the public nor the private code belongs in a log.
     LogRuntimeEvent("auth", "codepair_ready",
@@ -418,6 +424,15 @@ DeviceRegistration AmazonAuth::SignInWithCode(
         // code screen), and cancellation must win before any request. The same
         // holds at expiry: do not spend a request on a code Amazon has retired.
         check_cancelled();
+        const std::time_t wall_now = std::time(nullptr);
+        if (wall_now > wall_started)
+        {
+            const long long wall_elapsed = wall_now - wall_started;
+            const int wall_remaining = wall_elapsed >= lifetime
+                ? 0
+                : lifetime - static_cast<int>(wall_elapsed);
+            remaining = std::min(remaining, wall_remaining);
+        }
         if (attempt > 0 && remaining <= 0)
             break;
         ++attempt;
@@ -435,13 +450,15 @@ DeviceRegistration AmazonAuth::SignInWithCode(
             // deadline returns control to the cancellation and heartbeat path.
             poll = http.Request("POST", base + "/auth/register", kMobileUserAgent, headers, payload, 5, 10);
         }
-        catch (const std::exception& request_error)
+        catch (const std::exception&)
         {
             // Transport failures used to be silent: the loop retried without a
-            // journal line, so a console log looked like it never polled.
+            // journal line, so a console log looked like it never polled. The
+            // journal gets the classification, never the exception text, which
+            // is not guaranteed to be free of request data.
             LogRuntimeEvent("auth", "device_code_poll_error",
                             "attempt=" + std::to_string(attempt) +
-                                " error=" + request_error.what());
+                                " error=transport");
             check_cancelled();
             if (remaining <= 0)
                 break;

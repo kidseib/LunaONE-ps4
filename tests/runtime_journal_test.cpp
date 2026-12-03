@@ -11,6 +11,15 @@ int main()
 {
     using namespace lunanx;
 
+    // The PS4 journal keeps details for the locally assembled auth fields; a
+    // category outside this list loses them, which is what made Alpha 11's poll
+    // lines evidence-free on a console until this policy was made explicit.
+    assert(RuntimeJournalPersistsDetail("ps4"));
+    assert(RuntimeJournalPersistsDetail("http"));
+    assert(RuntimeJournalPersistsDetail("auth"));
+    assert(!RuntimeJournalPersistsDetail("luna"));
+    assert(!RuntimeJournalPersistsDetail(""));
+
     // Signed query parameters are dropped: only scheme, host and path remain.
     assert(SanitizeRuntimeUrl(
                "https://api.amazon.com/auth/create/codepair?token=secret&x=1") ==

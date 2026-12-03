@@ -644,7 +644,10 @@ void RunSignIn(VideoOut& display, Controller& controller)
             {
                 // Cancellation, expiry and a refused request are retryable: the
                 // reason stays on screen and the saved account is untouched.
-                LogRuntimeEvent("ps4", "device_signin_failed", error.what());
+                // The exception text can carry server-provided text, so the
+                // journal records only the fixed classification; the auth loop
+                // already logs the sanitized poll outcome that caused this.
+                LogRuntimeEvent("ps4", "device_signin_failed", "reason=sign_in_failed");
                 ShowMessage(display, controller, "Amazon sign-in did not complete",
                             error.what(), false);
                 if (saved)
