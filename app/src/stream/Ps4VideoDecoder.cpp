@@ -8,17 +8,34 @@
 // GPL-3.0-or-later), src/media/hw_decoder_ps4.cpp; the structures match
 // Orbis/Videodec2.h. PSBox is GPL-3.0-or-later, LunaONE is GPL-3.0-only, so the
 // adapted code is used under GPL-3.0 and PSBox's notice is kept here and in
-// docs/PSBOX-COMPARISON.md. LunaONE's queue, Frame and logging model replaces
-// PSBox's ring/consumer design; no PSBox code is copied wholesale.
+// docs/PSBOX-COMPARISON.md.
+//
+// Alpha 12 adopts four things from that file that LunaONE was missing, because
+// the Alpha 11 console died inside this initialization (last line
+// `audio_ready`, no `decoder_ready`, no exception):
+//   * the VIDEODEC2 sysmodule is loaded before the first firmware call, and the
+//     internal decoder module after it, exactly as PSBox does it;
+//   * CPU-visible decoder memory is allocated in Onion (type 0) and only the GPU
+//     pool in Garlic (type 3), instead of mapping everything write-combined;
+//   * frame buffers honour the alignment the firmware asked for;
+//   * direct memory is unmapped before it is released, so a failed attempt does
+//     not leak the address range.
+// Each step is also bracketed by a crash-stage marker and a journal line, so the
+// next console run names the call that dies even though a native fault cannot be
+// caught. LunaONE's queue, Frame and logging model replaces PSBox's ring design;
+// no PSBox code is copied wholesale.
 #include "stream/Ps4VideoDecoder.hpp"
 
 #if defined(__ORBIS__) && defined(LUNAONE_PS4_VIDEODEC2)
 
+#include "core/playback_stage.hpp"
+#include "core/platform_clock.hpp"
 #include "core/runtime_journal.hpp"
 #include "stream/DecodeQueuePolicy.hpp"
 #include "stream/H264PresetTable.hpp"
 #include "stream/VideoDecoder.hpp"
 
+#include <orbis/Sysmodule.h>
 #include <orbis/libkernel.h>
 
 extern "C"
@@ -27,6 +44,7 @@ extern "C"
 }
 
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -47,6 +65,11 @@ extern "C"
 // OpenOrbis SDK does not ship a C header for it.
 extern "C"
 {
+    // The OpenOrbis libkernel header does not declare this one; PSBox declares
+    // it with the same shape for its sprx fallback, so the declaration is kept
+    // here next to the call it supports.
+    int sceKernelLoadStartModule(const char* path, std::size_t argc, const void* argv,
+                                std::uint32_t flags, void* option, int* result);
     int sceVideodec2QueryComputeMemoryInfo(void* memory);
     int sceVideodec2AllocateComputeQueue(const void* config, const void* memory, void** queue);
     int sceVideodec2ReleaseComputeQueue(void* queue);
@@ -170,6 +193,16 @@ static_assert(kFrameSlots >= kDpbFrames + 1);
 constexpr std::size_t kInputSlots = 8;
 constexpr std::size_t kInputSlotBytes = 1024 * 1024;
 constexpr std::size_t kDirectAlignment = 0x4000;
+// A memory report that asks for more than this is garbage from a firmware call
+// that did not initialize its output; failing the attempt is better than asking
+// the allocator for a terabyte.
+constexpr std::size_t kMaximumDirectBytes = 512u * 1024 * 1024;
+
+// PS4 direct-memory types, as in PSBox: CPU-visible pools are Onion (coherent),
+// only the GPU pool is Garlic (write-combined). Mapping every pool
+// write-combined changes how the CPU sees the decoder's own state.
+constexpr int kMemoryTypeOnion = 0;
+constexpr int kMemoryTypeGarlic = 3;
 
 // Health limits. A decoder that opens and then never produces a picture is the
 // failure mode this pass exists for: after these bounds the stream continues on
@@ -183,6 +216,72 @@ constexpr int kMaximumResetsWithoutPicture = 3;
 // sws_scale-ing NV12 over a different layout and showing wrong colours.
 constexpr std::uint32_t kNv12Format = 0;
 
+// One journal line per initialization step. The crash marker carries the same
+// name, so a console that dies here leaves `stage=decoder_create` (or whichever
+// call it was) for the next start.
+void StageBegin(const char* stage)
+{
+    MarkPlaybackStage(stage);
+    LogRuntimeEvent("video", "decoder_stage", std::string("stage=") + stage + " phase=begin");
+}
+
+void StageEnd(const char* stage, const std::string& detail = {})
+{
+    LogRuntimeEvent("video", "decoder_stage", std::string("stage=") + stage + " phase=end" +
+        (detail.empty() ? std::string() : " " + detail));
+    ClearPlaybackStage();
+}
+
+// PSBox init() loads the decoder sysmodule before its first libSceVideodec2
+// call, then the internal module its workers live in. The title already links
+// the stub library, which is why the import resolves; what is missing without
+// this is the firmware-side decoder. Codes are logged, because "already
+// loaded" (0x80020002) and "not present" (0x8002000e) are different answers.
+bool LoadDecoderModules(std::string* detail)
+{
+    // SCE_SYSMODULE_VIDEODEC2. The OpenOrbis SceSysmodule.h names the public
+    // ids it knows; this one is not among them, so the value PSBox uses is
+    // kept here with that attribution.
+    constexpr int kVideodec2Module = 0x00CF;
+    constexpr int kAlreadyLoaded = static_cast<int>(0x80020002);
+
+    const int module = sceSysmoduleLoadModule(kVideodec2Module);
+    std::string log = "module=" + std::to_string(module);
+    const bool present = module == 0 || module == kAlreadyLoaded;
+    bool loaded_any = false;
+    if (!present)
+    {
+        // The decoder is split across these libraries on firmware where the
+        // sysmodule id is not registered. Loading them is what PSBox does as
+        // its first fallback; a load result of "already loaded" is success.
+        for (const char* library : {
+                 "/system/common/lib/libSceVdecCore.sprx",
+                 "/system/common/lib/libSceVdecSavc.sprx",
+                 "/system/common/lib/libSceVdecSavc2.sprx",
+                 "/system/common/lib/libSceVdecwrap.sprx"})
+        {
+            int result = 0;
+            const int loaded = sceKernelLoadStartModule(library, 0, nullptr, 0, nullptr, &result);
+            log += " " + std::string(library).substr(std::string(library).find_last_of('/') + 1) +
+                   "=" + std::to_string(loaded);
+            const auto code = static_cast<std::uint32_t>(loaded);
+            if (loaded == 0 || code == 0x80020002)
+                loaded_any = true;
+            else if (code != 0x8002000e)
+                log += "!";
+        }
+    }
+    // The compute/decode worker pool. PSBox calls this unconditionally after
+    // the public module; it is idempotent.
+    const int internal = sceSysmoduleLoadModuleInternal(0x80000015);
+    log += " internal=" + std::to_string(internal);
+    *detail = log;
+    // Without the module (or, on firmware that does not register that id, one
+    // of its libraries) the first sceVideodec2 call has nothing to enter. The
+    // caller then falls back to software instead of making that call.
+    return present || loaded_any;
+}
+
 struct DirectBlock
 {
     void* address{};
@@ -190,18 +289,21 @@ struct DirectBlock
     off_t offset{};
 };
 
-DirectBlock AllocateDirect(std::size_t bytes)
+// |alignment| is the firmware's frame-buffer alignment for frame pools and 16 KiB
+// for everything else. The size is rounded to it as well, because the decoder
+// hands the same length back in Vdec2Frame::frameBufferSize.
+DirectBlock AllocateDirect(std::size_t bytes, int memory_type, std::size_t alignment = kDirectAlignment)
 {
     DirectBlock block;
-    if (bytes == 0) return block;
-    block.size = (bytes + kDirectAlignment - 1) & ~(kDirectAlignment - 1);
+    if (bytes == 0 || bytes > kMaximumDirectBytes) return block;
+    alignment = std::max<std::size_t>(alignment, kDirectAlignment);
+    block.size = (bytes + alignment - 1) & ~(alignment - 1);
     const auto total = static_cast<off_t>(sceKernelGetDirectMemorySize());
-    constexpr int write_combined = 3;
-    if (sceKernelAllocateDirectMemory(0, total, block.size, kDirectAlignment, write_combined, &block.offset) < 0)
+    if (sceKernelAllocateDirectMemory(0, total, block.size, alignment, memory_type, &block.offset) < 0)
         return {};
     constexpr int cpu_gpu_read_write = 0x33;
     if (sceKernelMapDirectMemory(&block.address, block.size, cpu_gpu_read_write, 0, block.offset,
-                                 kDirectAlignment) < 0)
+                                 alignment) < 0)
     {
         sceKernelReleaseDirectMemory(block.offset, block.size);
         return {};
@@ -213,13 +315,16 @@ DirectBlock AllocateDirect(std::size_t bytes)
 void ReleaseDirect(DirectBlock& block)
 {
     if (!block.address) return;
+    // PSBox unmaps before releasing; releasing first leaves a mapping to pages
+    // that another allocation can hand out again.
+    sceKernelMunmap(block.address, block.size);
     sceKernelReleaseDirectMemory(block.offset, block.size);
     block = {};
 }
 
 class Ps4HardwareDecoder final : public VideoDecoder
 {
-    using Clock = std::chrono::steady_clock;
+    using Clock = PlatformClock;
 
     struct Unit
     {
@@ -317,27 +422,44 @@ class Ps4HardwareDecoder final : public VideoDecoder
 
     void Open()
     {
+        std::string detail;
+        StageBegin("decoder_module");
+        if (!LoadDecoderModules(&detail))
+            throw std::runtime_error("videodec2 sysmodule unavailable (" + detail + ")");
+        StageEnd("decoder_module", detail);
+
         // 720p and 1080p both fit; a title that negotiates 1080p is decoded
         // without a re-create, and the preset table (stream/H264PresetTable.hpp)
         // backs every profile a Luna answer can carry: High, Main, then
         // Constrained Baseline, each at the level the offer advertises.
         constexpr std::int32_t kMaximumWidth = 1920;
 
+        StageBegin("decoder_compute_query");
         Vdec2ComputeMemory compute_memory{};
         compute_memory.thisSize = sizeof(compute_memory);
-        if (sceVideodec2QueryComputeMemoryInfo(&compute_memory) != 0)
-            throw std::runtime_error("videodec2 compute memory query failed");
+        const int compute_query = sceVideodec2QueryComputeMemoryInfo(&compute_memory);
+        if (compute_query != 0 || compute_memory.cpuGpuMemorySize == 0)
+            throw std::runtime_error("videodec2 compute memory query failed (" +
+                                     std::to_string(compute_query) + " size=" +
+                                     std::to_string(compute_memory.cpuGpuMemorySize) + ")");
+        StageEnd("decoder_compute_query", "bytes=" + std::to_string(compute_memory.cpuGpuMemorySize));
 
-        compute_ = AllocateDirect(compute_memory.cpuGpuMemorySize);
+        StageBegin("decoder_compute_alloc");
+        compute_ = AllocateDirect(compute_memory.cpuGpuMemorySize, kMemoryTypeOnion);
         if (!compute_.address) throw std::runtime_error("videodec2 compute memory allocation failed");
         compute_memory.cpuGpuMemory = compute_.address;
+        StageEnd("decoder_compute_alloc", "bytes=" + std::to_string(compute_.size));
 
-        for (std::uint16_t pipe = 0; pipe < 4 && !compute_queue_; ++pipe)
+        StageBegin("decoder_compute_queue");
+        // PSBox tries pipes 0..4; the fifth pipe exists on firmware that
+        // reserves one of the first four for something else.
+        for (std::uint16_t pipe = 0; pipe < 5 && !compute_queue_; ++pipe)
         {
             Vdec2ComputeConfig config{};
             config.thisSize = sizeof(config);
             config.computePipeId = pipe;
             config.computeQueueId = 0;
+            config.checkMemoryType = false;
             if (sceVideodec2AllocateComputeQueue(&config, &compute_memory, &compute_queue_) == 0)
             {
                 pipe_ = pipe;
@@ -346,11 +468,14 @@ class Ps4HardwareDecoder final : public VideoDecoder
             compute_queue_ = nullptr;
         }
         if (!compute_queue_) throw std::runtime_error("videodec2 compute queue allocation failed");
+        StageEnd("decoder_compute_queue", "pipe=" + std::to_string(pipe_));
 
         // One table for the decoder and for tests/h264_preset_coverage_test.cpp,
         // which reads the offers out of BuildLunaOffer and fails if a profile or
         // level the session can advertise has no preset behind it.
+        StageBegin("decoder_query");
         int last_error = 0;
+        std::string tried;
         for (const auto& preset : kPs4H264Presets)
         {
             Vdec2DecoderConfig config{};
@@ -374,9 +499,24 @@ class Ps4HardwareDecoder final : public VideoDecoder
             Vdec2DecoderMemory memory{};
             memory.thisSize = sizeof(memory);
             last_error = sceVideodec2QueryDecoderMemoryInfo(&config, &memory);
+            tried += " " + std::to_string(preset.profile_idc) + "/" +
+                     std::to_string(preset.level_idc) + "/" + std::to_string(preset.max_height) +
+                     "=" + std::to_string(last_error);
             if (last_error != 0) continue;
 
-            if (!AdoptDecoderMemory(memory)) throw std::runtime_error("videodec2 decoder memory allocation failed");
+            StageBegin("decoder_memory");
+            if (!AdoptDecoderMemory(memory))
+            {
+                // A partial adoption leaves the allocated blocks owned by this
+                // object; Close() releases them on the way out.
+                throw std::runtime_error("videodec2 decoder memory allocation failed");
+            }
+            StageEnd("decoder_memory", "cpu=" + std::to_string(memory.cpuMemorySize) +
+                " gpu=" + std::to_string(memory.gpuMemorySize) +
+                " shared=" + std::to_string(memory.cpuGpuMemorySize) +
+                " frame=" + std::to_string(memory.maxFrameBufferSize));
+
+            StageBegin("decoder_create");
             last_error = sceVideodec2CreateDecoder(&config, &decoder_memory_, &decoder_);
             if (last_error != 0)
             {
@@ -384,25 +524,43 @@ class Ps4HardwareDecoder final : public VideoDecoder
                 ReleaseDecoderMemory();
                 continue;
             }
+            StageEnd("decoder_create", "profile=" + std::to_string(preset.profile_idc) +
+                " level=" + std::to_string(preset.level_idc));
             profile_ = preset.profile_idc;
             level_ = preset.level_idc;
-            frame_bytes_ = static_cast<std::size_t>(memory.maxFrameBufferSize);
+            // PSBox sizes a slot to hold a coded frame even when the firmware
+            // reports a smaller number, so a preset that under-reports cannot
+            // hand the decoder a buffer it will write past.
+            const std::size_t minimum_frame =
+                static_cast<std::size_t>(kMaximumWidth) * static_cast<std::size_t>(preset.max_height) * 3 / 2 + 64;
+            frame_bytes_ = std::max<std::size_t>(memory.maxFrameBufferSize, minimum_frame);
             frame_alignment_ = std::max<std::size_t>(memory.frameBufferAlignment, kDirectAlignment);
             break;
         }
         if (!decoder_)
-            throw std::runtime_error("videodec2 decoder creation failed (" + std::to_string(last_error) + ")");
+            throw std::runtime_error("videodec2 decoder creation failed (" + std::to_string(last_error) +
+                                     "; tried" + tried + ")");
+        StageEnd("decoder_query", "profile=" + std::to_string(profile_) +
+            " level=" + std::to_string(level_) + " tried" + tried);
 
+        StageBegin("decoder_inputs");
         for (auto& slot : input_slots_)
         {
-            slot = AllocateDirect(kInputSlotBytes);
+            slot = AllocateDirect(kInputSlotBytes, kMemoryTypeOnion);
             if (!slot.address) throw std::runtime_error("videodec2 input buffer allocation failed");
         }
+        StageEnd("decoder_inputs", "slots=" + std::to_string(kInputSlots));
+
+        StageBegin("decoder_frames");
+        const std::size_t aligned_frame =
+            (frame_bytes_ + frame_alignment_ - 1) & ~(frame_alignment_ - 1);
         for (auto& slot : frame_slots_)
         {
-            slot = AllocateDirect((frame_bytes_ + frame_alignment_ - 1) & ~(frame_alignment_ - 1));
+            slot = AllocateDirect(aligned_frame, kMemoryTypeOnion, frame_alignment_);
             if (!slot.address) throw std::runtime_error("videodec2 frame buffer allocation failed");
         }
+        StageEnd("decoder_frames", "slots=" + std::to_string(kFrameSlots) +
+            " bytes=" + std::to_string(aligned_frame) + " align=" + std::to_string(frame_alignment_));
 
         LogRuntimeEvent("video", "decoder_hardware", "backend=sceVideodec2 profile=" + std::to_string(profile_) +
             " level=" + std::to_string(level_) + " pipe=" + std::to_string(pipe_) +
@@ -415,21 +573,23 @@ class Ps4HardwareDecoder final : public VideoDecoder
         decoder_memory_ = memory;
         if (memory.cpuMemorySize)
         {
-            cpu_ = AllocateDirect(memory.cpuMemorySize);
+            // Direct Onion memory first, as PSBox does: the flexible heap is the
+            // app's scarce pool during a stream.
+            cpu_ = AllocateDirect(memory.cpuMemorySize, kMemoryTypeOnion);
             if (!cpu_.address) return false;
             decoder_memory_.cpuMemory = cpu_.address;
             decoder_memory_.cpuMemorySize = cpu_.size;
         }
         if (memory.gpuMemorySize)
         {
-            gpu_ = AllocateDirect(memory.gpuMemorySize);
+            gpu_ = AllocateDirect(memory.gpuMemorySize, kMemoryTypeGarlic);
             if (!gpu_.address) return false;
             decoder_memory_.gpuMemory = gpu_.address;
             decoder_memory_.gpuMemorySize = gpu_.size;
         }
         if (memory.cpuGpuMemorySize)
         {
-            cpu_gpu_ = AllocateDirect(memory.cpuGpuMemorySize);
+            cpu_gpu_ = AllocateDirect(memory.cpuGpuMemorySize, kMemoryTypeOnion);
             if (!cpu_gpu_.address) return false;
             decoder_memory_.cpuGpuMemory = cpu_gpu_.address;
             decoder_memory_.cpuGpuMemorySize = cpu_gpu_.size;
@@ -442,10 +602,14 @@ class Ps4HardwareDecoder final : public VideoDecoder
         ReleaseDirect(cpu_);
         ReleaseDirect(gpu_);
         ReleaseDirect(cpu_gpu_);
+        decoder_memory_ = {};
     }
 
     void Worker()
     {
+        // A worker that never reaches its first wait is a thread-start failure
+        // the journal would otherwise show as a silent decoder.
+        LogRuntimeEvent("video", "decoder_worker", "backend=sceVideodec2 phase=enter");
         for (;;)
         {
             std::unique_lock lock(mutex_);
@@ -652,6 +816,10 @@ std::unique_ptr<VideoDecoder> CreatePs4VideoDecoder(int fps)
     }
     catch (const std::exception& failure)
     {
+        // A throw unwinds normally, so this is a handled failure and must not
+        // look like a crash on the next start: clear the marker the failing
+        // step left behind.
+        ClearPlaybackStage();
         // The app keeps the software decoder; the reason is on the log so a
         // hardware fault is distinguishable from a quiet fallback.
         LogRuntimeEvent("video", "decoder_fallback", std::string("backend=software reason=") + failure.what());
