@@ -3,8 +3,11 @@
 
 #include "audio.hpp"
 #include "controller.hpp"
+#include "core/platform_clock.hpp"
+#include "core/playback_stage.hpp"
 #include "core/runtime_journal.hpp"
 #include "stream/H264PresetTable.hpp"
+#include "stream/PlaybackStartup.hpp"
 #include "stream/ReconnectPolicy.hpp"
 #include "stream/VideoDecoder.hpp"
 #include "video_out.hpp"
@@ -45,12 +48,32 @@ inline void DrawVideoFrame(std::span<std::uint32_t> output, const lunanx::video:
     }
 }
 
+inline const char* DecoderModeLabel(lunanx::PlaybackDecoder decoder)
+{
+    using lunanx::PlaybackDecoder;
+    switch (decoder)
+    {
+    case PlaybackDecoder::Hardware: return "hardware";
+    case PlaybackDecoder::Software: return "software";
+    default: return "automatic";
+    }
+}
+
 // Owns a complete stream session on the app thread. The status callback is
 // invoked from the network worker and must not draw directly to VideoOut.
+//
+// Every initialization step is a named stage (stream/PlaybackStartup.hpp):
+// the journal gets a before/after line, and the marker file keeps the name
+// when a native fault kills the process before the after-line. Alpha 11's
+// console log ended between `audio_ready` and `decoder_ready` with no error,
+// which is why the steps are separate, ordered and recoverable now.
 inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game, VideoOut& display,
                  Controller& controller, decltype(lunanx::LunaStreamSession::Callbacks::status) status)
 {
     using namespace std::chrono_literals;
+    using lunanx::stream::StartupStage;
+    using lunanx::stream::StartupStep;
+
     auto settings = lunanx::LoadPlaybackPreferences();
     // Start with the 720p30 profile until measured playback on hardware supports
     // a higher default. The hardware decoder is sized for 1080p regardless.
@@ -60,36 +83,122 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
     // is built (the coverage test applies the same clamp).
     settings.height = lunanx::video::Ps4OfferedHeight(settings.height);
     const auto effective = lunanx::ResolvedPlaybackPreferences(settings);
-    lunanx::LogRuntimeEvent("ps4", "playback_start", "height=" + std::to_string(effective.height) +
-        " fps=" + std::to_string(effective.fps) + " mbps=" + std::to_string(effective.mbps));
-    Audio audio(effective);
-    lunanx::LogRuntimeEvent("ps4", "audio_ready", "enabled=" + std::to_string(effective.audio));
-    // Hardware H.264 through sceVideodec2 when it opens, the FFmpeg path
-    // otherwise; decoder_selected and decoder_switch name the backend in use.
-    auto decoder = lunanx::video::CreateVideoDecoder(effective.fps);
-    lunanx::LogRuntimeEvent("ps4", "decoder_ready", std::string("backend=") + decoder->Backend());
+    const auto started = lunanx::PlatformClock::now();
+    lunanx::LogRuntimeEvent("ps4", "playback_start", "build=" LUNAONE_PS4_BUILD
+        " height=" + std::to_string(effective.height) +
+        " fps=" + std::to_string(effective.fps) +
+        " mbps=" + std::to_string(effective.mbps) +
+        " decoder=" + DecoderModeLabel(effective.decoder) +
+        " audio=" + std::to_string(effective.audio ? 1 : 0));
+    lunanx::MarkPlaybackStage("playback");
+
+    const auto observe = [](StartupStage stage, const char* phase, const std::string& detail)
+    {
+        const std::string name = lunanx::stream::StartupStageName(stage);
+        // A throw unwinds through this callback before the outer catch runs, so
+        // a handled initialization failure clears its marker instead of looking
+        // like a crash on the next boot.
+        if (std::strcmp(phase, "end") == 0 || std::strcmp(phase, "failed") == 0 ||
+            std::strcmp(phase, "cleanup") == 0)
+            lunanx::ClearPlaybackStage();
+        else
+            lunanx::MarkPlaybackStage(name);
+        lunanx::LogRuntimeEvent("ps4", "playback_stage",
+            "stage=" + name + " phase=" + phase + (detail.empty() ? std::string() : " detail=" + detail));
+    };
+
+    std::unique_ptr<Audio> audio;
+    std::unique_ptr<lunanx::video::VideoDecoder> decoder;
+    std::unique_ptr<lunanx::LunaStreamSession> session;
+
+    // Renderer: VideoOut is opened once at boot, so this step only records the
+    // surface the following frames go to. Presenting here would race the flip
+    // that the catalog screen may still have pending.
+    auto boot = lunanx::stream::RunPlaybackStartup({
+        StartupStep{StartupStage::Renderer,
+            [&]
+            {
+                lunanx::LogRuntimeEvent("ps4", "renderer_ready",
+                    "width=" + std::to_string(VideoOut::Width) +
+                    " height=" + std::to_string(VideoOut::Height));
+            },
+            {}},
+        StartupStep{StartupStage::Audio,
+            [&]
+            {
+                audio = std::make_unique<Audio>(effective);
+                lunanx::LogRuntimeEvent("ps4", "audio_ready",
+                    "enabled=" + std::to_string(effective.audio ? 1 : 0));
+            },
+            [&] { audio.reset(); }},
+        StartupStep{StartupStage::Decoder,
+            [&]
+            {
+                decoder = lunanx::video::CreateVideoDecoder(effective.fps, effective.decoder);
+                lunanx::LogRuntimeEvent("ps4", "decoder_ready",
+                    std::string("backend=") + decoder->Backend() +
+                    " mode=" + DecoderModeLabel(effective.decoder));
+            },
+            [&] { decoder.reset(); }},
+    }, observe);
+
+    if (!boot.ok)
+    {
+        lunanx::LogRuntimeEvent("ps4", "playback_init_failed",
+            "stage=" + std::string(lunanx::stream::StartupStageName(boot.failed)) +
+            " reason=" + boot.error);
+        throw std::runtime_error("Playback could not start (" +
+            std::string(lunanx::stream::StartupStageName(boot.failed)) + "): " + boot.error);
+    }
 
     std::uint64_t displayed = 0;
     bool user_exit = false;
-    // Held outside the attempt so a failed session is stopped on the way out:
-    // leaving it to the destructor ends the local peer without telling Luna,
-    // and the next attempt then collides with the session it abandoned.
-    std::unique_ptr<lunanx::LunaStreamSession> session;
+    bool recovery_reset = false;
     for (int attempt = 1;; ++attempt)
     {
         try
         {
-            session = std::make_unique<lunanx::LunaStreamSession>(client, game, lunanx::LunaStreamSession::Callbacks{
-                .video = [&](auto bytes, auto) { return decoder->Submit(bytes); },
-                .audio = [&](auto packet, auto sequence) { audio.Submit(packet, sequence); },
-                .status = status
-            }, settings);
+            const auto attempt_boot = lunanx::stream::RunPlaybackStartup({
+                StartupStep{StartupStage::Session,
+                    [&]
+                    {
+                        session = std::make_unique<lunanx::LunaStreamSession>(
+                            client, game, lunanx::LunaStreamSession::Callbacks{
+                                .video = [&](auto bytes, auto) { return decoder->Submit(bytes); },
+                                .audio = [&](auto packet, auto sequence) { audio->Submit(packet, sequence); },
+                                .status = status
+                            }, settings);
+                        lunanx::LogRuntimeEvent("ps4", "session_ready",
+                            "attempt=" + std::to_string(attempt));
+                    },
+                    [&]
+                    {
+                        if (session)
+                        {
+                            session->Stop(true);
+                            session.reset();
+                        }
+                    }},
+                StartupStep{StartupStage::Start,
+                    [&] { session->Start(); },
+                    [&]
+                    {
+                        if (session)
+                        {
+                            session->Stop(true);
+                            session.reset();
+                        }
+                    }},
+            }, observe);
 
-            session->Start();
+            if (!attempt_boot.ok)
+                throw std::runtime_error(std::string(lunanx::stream::StartupStageName(attempt_boot.failed)) +
+                                     ": " + attempt_boot.error);
+
             std::shared_ptr<lunanx::video::Frame> frame;
             std::optional<bool> was_connected;
-            auto next_report = std::chrono::steady_clock::now() + 5s;
-            while (!session->Finished() && !audio.Failed())
+            auto next_report = lunanx::PlatformClock::now() + 5s;
+            while (!session->Finished() && !audio->Failed())
             {
                 lunanx::input::GamepadState pad;
                 const bool connected = controller.Read(pad);
@@ -119,13 +228,23 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
                             throw std::runtime_error("PS4 video output rejected the frame");
                         }
                         if (++displayed == 1)
+                        {
+                            // The risky initialization is behind us; the next
+                            // crash starts a fresh recovery count.
+                            if (!recovery_reset)
+                            {
+                                lunanx::ResetPlaybackRecovery();
+                                recovery_reset = true;
+                            }
                             lunanx::LogRuntimeEvent("ps4", "first_video_presented",
                                 "width=" + std::to_string(frame->width) + " height=" + std::to_string(frame->height) +
-                                " backend=" + decoder->Backend());
+                                " backend=" + decoder->Backend() +
+                                " elapsed_ms=" + std::to_string(lunanx::ElapsedMilliseconds(started)));
+                        }
                         frame.reset();
                     }
                 }
-                const auto now = std::chrono::steady_clock::now();
+                const auto now = lunanx::PlatformClock::now();
                 if (now >= next_report)
                 {
                     const auto stats = session->Stats();
@@ -136,7 +255,8 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
                         " video_dropped=" + std::to_string(stats.video_units_dropped) +
                         " audio_rtp=" + std::to_string(stats.audio_packets) +
                         " gamepad_changes=" + std::to_string(stats.gamepad_changes) +
-                        " backend=" + decoder->Backend());
+                        " backend=" + decoder->Backend() +
+                        " elapsed_ms=" + std::to_string(lunanx::ElapsedMilliseconds(started)));
                     next_report = now + 5s;
                 }
                 std::this_thread::sleep_for(2ms);
@@ -147,8 +267,9 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
             const auto error = session->Error();
             session.reset();
             lunanx::LogRuntimeEvent("ps4", "playback_stop", "frames=" + std::to_string(displayed) +
-                " audio_failed=" + std::to_string(audio.Failed()));
-            if (audio.Failed())
+                " audio_failed=" + std::to_string(audio->Failed()) +
+                " elapsed_ms=" + std::to_string(lunanx::ElapsedMilliseconds(started)));
+            if (audio->Failed())
                 throw std::runtime_error("PS4 audio output stopped");
             if (!error.empty())
                 throw std::runtime_error(error);
@@ -165,7 +286,7 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
             }
             // A dropped cloud session is retried with an increasing delay, up to
             // kMaximumStreamReconnects: dying or hot-looping both strand the user.
-            if (user_exit || audio.Failed() || attempt >= lunanx::stream::kMaximumStreamReconnects)
+            if (user_exit || audio->Failed() || attempt >= lunanx::stream::kMaximumStreamReconnects)
                 throw;
             const auto delay = lunanx::stream::ReconnectDelay(attempt);
             lunanx::LogRuntimeEvent("ps4", "stream_reconnect", "attempt=" + std::to_string(attempt) +
@@ -173,5 +294,9 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
             std::this_thread::sleep_for(delay);
         }
     }
+
+    lunanx::LogRuntimeEvent("ps4", "playback_end", "frames=" + std::to_string(displayed) +
+        " elapsed_ms=" + std::to_string(lunanx::ElapsedMilliseconds(started)) +
+        " backend=" + decoder->Backend());
 }
 }
