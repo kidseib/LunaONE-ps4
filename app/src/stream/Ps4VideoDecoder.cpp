@@ -383,6 +383,10 @@ class Ps4HardwareDecoder final : public VideoDecoder
             queue_.clear();
             queued_bytes_ = 0;
             pending_reset_ = true;
+            // A reset decoder cannot continue on a P-frame: without this the
+            // first unit after the reset is a delta frame, which fails, resets
+            // again and can push a healthy stream to the software fallback.
+            needs_idr_ = true;
         }
         if (bytes.size() > MaximumBurstQueueBytes) return false;
         // Until the decoder holds a keyframe it cannot produce a picture; report
@@ -413,6 +417,13 @@ class Ps4HardwareDecoder final : public VideoDecoder
             failed_.store(true, std::memory_order_release);
         }
         LogRuntimeEvent("video", "decoder_hardware_failed", "backend=sceVideodec2 reason=" + reason);
+        // A handled failure unwinds normally, so it must not leave a marker that
+        // the next start would read as a crash.
+        if (first_decode_marked_)
+        {
+            first_decode_marked_ = false;
+            ClearPlaybackStage();
+        }
     }
 
     void CountUnitWithoutPicture()
@@ -630,7 +641,32 @@ class Ps4HardwareDecoder final : public VideoDecoder
     {
         if (needs_idr_ && !IsH264Keyframe(unit.bytes)) return;
         needs_idr_ = false;
-        if (unit.bytes.size() > kInputSlotBytes) return;
+        if (unit.bytes.size() > kInputSlotBytes)
+        {
+            // A unit larger than one input slot cannot be submitted. It is
+            // counted and named once instead of vanishing, so a stream with
+            // oversized IDRs ends in the adaptive fallback with a reason.
+            if (!unit_too_large_logged_)
+            {
+                unit_too_large_logged_ = true;
+                LogRuntimeEvent("video", "decoder_unit_too_large",
+                    "bytes=" + std::to_string(unit.bytes.size()) +
+                    " limit=" + std::to_string(kInputSlotBytes));
+            }
+            CountUnitWithoutPicture();
+            return;
+        }
+
+        // The first firmware decode is the next risk after creation: creation
+        // succeeding proves nothing about the worker call. The marker stays on
+        // disk until a picture comes out (or the decoder fails), so a fault
+        // here is attributed to `decoder_first_decode` and selects safe mode.
+        if (!first_decode_marked_ && !first_picture_seen_)
+        {
+            first_decode_marked_ = true;
+            MarkPlaybackStage("decoder_first_decode");
+            LogRuntimeEvent("video", "decoder_stage", "stage=decoder_first_decode phase=begin");
+        }
 
         auto& input_slot = input_slots_[input_slot_];
         input_slot_ = (input_slot_ + 1) % kInputSlots;
@@ -713,6 +749,13 @@ class Ps4HardwareDecoder final : public VideoDecoder
         }
         resets_without_picture_ = 0;
         units_without_picture_ = 0;
+        if (first_decode_marked_)
+        {
+            first_decode_marked_ = false;
+            first_picture_seen_ = true;
+            LogRuntimeEvent("video", "decoder_stage", "stage=decoder_first_decode phase=end");
+            ClearPlaybackStage();
+        }
         std::lock_guard lock(mutex_);
         if (unit.generation == generation_) latest_ = std::move(decoded);
     }
@@ -747,6 +790,11 @@ class Ps4HardwareDecoder final : public VideoDecoder
 
     void Close()
     {
+        if (first_decode_marked_)
+        {
+            first_decode_marked_ = false;
+            ClearPlaybackStage();
+        }
         if (decoder_)
         {
             sceVideodec2DeleteDecoder(decoder_);
@@ -802,6 +850,9 @@ class Ps4HardwareDecoder final : public VideoDecoder
     int units_without_picture_{};
     int resets_without_picture_{};
     bool format_logged_{};
+    bool first_decode_marked_{};
+    bool first_picture_seen_{};
+    bool unit_too_large_logged_{};
     std::mutex fail_mutex_;
     std::string failure_reason_;
     const char* failure_pointer_{};
