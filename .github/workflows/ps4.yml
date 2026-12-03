@@ -118,7 +118,7 @@ jobs:
           Automated build from the `ps4-port` branch with the pinned OpenOrbis
           toolchain, validated with PkgTool and checksummed below.
 
-          ## Alpha 11: activation polls as soon as the code appears
+          ## Alpha 11: activation polling no longer depends on the console clock
 
           Alpha 10 installed and launched on firmware 14.020.001 with GoldHEN.
           Amazon accepted the activation code and the page reported "Device
@@ -127,13 +127,13 @@ jobs:
           `device_code_received` at 02:17:47 and `device_code_cancelled` at
           02:21:14.
 
-          - **Root cause: the wait depended on a clock that did not move.** The
-            poll loop waited for a `std::chrono::steady_clock` deadline before
+          - **Root cause: the poll's clock never reached its first deadline.**
+            The loop waited for a `std::chrono::steady_clock` deadline before
             its first `/auth/register` request. Circle was still detected
             inside that wait, so the loop was running, and every poll delay is
-            capped at 60 s, so an advancing clock would have produced a request
-            in under a minute. A frozen steady clock is the only consistent
-            explanation. The wait now counts 100 ms sleeps, checks cancellation
+            capped at 60 s, so a normally advancing clock would have produced a
+            request in under a minute. The clock was frozen or advancing at the
+            wrong rate. The wait now counts 100 ms sleeps, checks cancellation
             on every tick and never reads a clock.
           - **The first poll is immediate.** The code and the first registration
             request now happen together; later polls follow Amazon's interval.
@@ -142,17 +142,21 @@ jobs:
             counting down, so a long backoff cannot look like Alpha 10's freeze.
           - **Cancellation and expiry are exact.** Circle wins before a request,
             an expired code is not polled again, and transport errors are
-            journalled as `device_code_poll_error`.
+            journalled as `device_code_poll_error`. The poll itself now times
+            out in 5 s connect / 10 s total instead of 10/20, so a dead
+            connection returns to the heartbeat and cancel path sooner.
           - **The journal follows the loop.** `device_code_loop`,
             `device_code_poll_start`, `device_code_wait`, the classified
             `device_code_poll` with `remaining_s`, and expiry/cancellation each
             have a line. Codes, tokens and cookies are never logged.
           - **Self-check lines are identifiable.** Each verdict now has its own
-            event name (`event=selfcheck_<label>`) instead of a bare
-            `event=selfcheck`, and two probes were added: `clock steady`
-            compares the steady clock with wall time, and `poll pacing` counts
-            ten ticks per second. The frozen clock is now measured on the
-            console, not inferred from a stalled sign-in.
+            event name (`selfcheck_<label>`, with a numeric suffix for repeated
+            labels) instead of a bare `event=selfcheck`, and two probes share
+            one real one-second sleep: `clock steady` compares the steady clock
+            with wall time, and `poll pacing` exercises the actual 100 ms sleep
+            path and reports the wall time and per-second callback. A frozen or
+            wrong-rate clock, or a broken sleep, is measured on the console
+            instead of inferred from a stalled sign-in.
           - **Device identity audit.** The inherited flow presents the Audible
             for iPhone device type to Amazon's device-authorization endpoint.
             Amazon's approval remains mandatory and no credential or access
