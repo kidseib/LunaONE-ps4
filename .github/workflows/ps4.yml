@@ -118,46 +118,53 @@ jobs:
           Automated build from the `ps4-port` branch with the pinned OpenOrbis
           toolchain, validated with PkgTool and checksummed below.
 
-          ## Alpha 10: the Amazon country is chosen, and the United States is the default
+          ## Alpha 11: activation polls as soon as the code appears
 
-          Alpha 9 installed and launched on PS4 firmware 14.020.001 with GoldHEN.
-          Sign-in always opened amazon.fr/code and the journal recorded
-          `market=fr`, although the player is in the United States.
+          Alpha 10 installed and launched on firmware 14.020.001 with GoldHEN.
+          Amazon accepted the activation code and the page reported "Device
+          connected", but the console never advanced: the journal had zero
+          `device_code_poll` lines and no HTTP request between
+          `device_code_received` at 02:17:47 and `device_code_cancelled` at
+          02:21:14.
 
-          - **France was the default, not a stored choice.** `AmazonMarkets()`
-            lists France first, the country picker started at index 0, and an
-            empty or unknown market resolved to the first row. A fresh install
-            therefore registered the device on amazon.fr. The default is now
-            amazon.com, and an unknown value no longer falls back to France.
-          - **The country is chosen and kept.** The picker opens on the saved
-            device's country, then the saved preference, then the United States.
-            The first screen offers a country change before an account exists,
-            the saved-account screen afterwards, so a wrong choice no longer
-            needs a reinstall. Circle in the picker backs out without saving.
-          - **Backing out is safe.** A saved account's country change no longer
-            erases the working device first: it is replaced only after the new
-            sign-in is approved and saved. Cancellation and expiry say why and
-            return to the picker or the saved account instead of ending the app.
-          - **The whole US flow moves, not only the displayed URL.** codepair and
-            registration use api.amazon.com, the activation page is
-            www.amazon.com/code, cookies are for .amazon.com, and token refresh,
-            deregistration, the Luna origin and the proxy region all derive from
-            the same market row.
-          - **Sign-in is observable.** `codepair_ready` names the market and
-            hosts, `device_code_poll` records each attempt and outcome, and
-            expiry and cancellation have their own lines. No code, token or
-            cookie is logged.
-          - **A refused saved device recovers.** If Amazon no longer accepts the
-            stored device, its data is erased and sign-in returns to the country
-            picker instead of ending the app.
-          - **Self-check.** Three lines name the default market, the number of
-            complete country rows and the US hosts, next to the codepair probe.
+          - **Root cause: the wait depended on a clock that did not move.** The
+            poll loop waited for a `std::chrono::steady_clock` deadline before
+            its first `/auth/register` request. Circle was still detected
+            inside that wait, so the loop was running, and every poll delay is
+            capped at 60 s, so an advancing clock would have produced a request
+            in under a minute. A frozen steady clock is the only consistent
+            explanation. The wait now counts 100 ms sleeps, checks cancellation
+            on every tick and never reads a clock.
+          - **The first poll is immediate.** The code and the first registration
+            request now happen together; later polls follow Amazon's interval.
+          - **The screen proves it is alive.** Elapsed seconds and the attempt
+            number update every second during a wait, with the minutes left
+            counting down, so a long backoff cannot look like Alpha 10's freeze.
+          - **Cancellation and expiry are exact.** Circle wins before a request,
+            an expired code is not polled again, and transport errors are
+            journalled as `device_code_poll_error`.
+          - **The journal follows the loop.** `device_code_loop`,
+            `device_code_poll_start`, `device_code_wait`, the classified
+            `device_code_poll` with `remaining_s`, and expiry/cancellation each
+            have a line. Codes, tokens and cookies are never logged.
+          - **Self-check lines are identifiable.** Each verdict now has its own
+            event name (`event=selfcheck_<label>`) instead of a bare
+            `event=selfcheck`, and two probes were added: `clock steady`
+            compares the steady clock with wall time, and `poll pacing` counts
+            ten ticks per second. The frozen clock is now measured on the
+            console, not inferred from a stalled sign-in.
+          - **Device identity audit.** The inherited flow presents the Audible
+            for iPhone device type to Amazon's device-authorization endpoint.
+            Amazon's approval remains mandatory and no credential or access
+            control is bypassed, but this is not an Amazon- or Luna-supported
+            client identity and is documented as unofficial in
+            `docs/AUTH-IDENTITY.md`. Alpha 11 does not add new impersonation.
 
-          **Hardware status:** alpha 9 launched on firmware 14.020.001 and the
-          French default was reproduced there. Alpha 10's country selection and
-          its US sign-in flow have **not yet run on a PS4**; no authentication or
-          gameplay success is claimed. `docs/ALPHA10-CONSOLE-CHECKLIST.md` lists
-          the journal lines to send back.
+          **Hardware status:** Alpha 11 has **not yet run on a PS4**; no
+          authentication, catalog or gameplay success is claimed. The frozen
+          clock, immediate polling, approval transition and catalog load still
+          need a console session. `docs/ALPHA11-CONSOLE-CHECKLIST.md` lists the
+          journal lines to send back.
 
           ### Built from
 
