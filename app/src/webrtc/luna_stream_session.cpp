@@ -261,6 +261,9 @@ struct LunaStreamSession::Connection
         auto& self = *static_cast<Connection*>(userdata);
         if (!packet || !packet->data || packet->size == 0)
             return;
+#ifdef __ORBIS__
+        const bool first_video_packet = self.last_video == Clock::time_point {};
+#endif
         self.owner.received_bytes_.fetch_add(packet->size, std::memory_order_relaxed);
         self.owner.video_units_.fetch_add(1, std::memory_order_relaxed);
         self.last_media = Clock::now();
@@ -280,6 +283,16 @@ struct LunaStreamSession::Connection
 
         try
         {
+#ifdef __ORBIS__
+            // The picture that starts a session can arrive in the same loop
+            // iteration that completes the transport, before Stream() sees the
+            // state. Releasing the handshake marker here lets the decoder's
+            // first decode claim the marker, which is the crash that selects
+            // software decoding; without this the claim fails and a native
+            // fault in that first decode is blamed on the session instead.
+            if (first_video_packet)
+                ClearPlaybackStageIf("session_media");
+#endif
             if (self.owner.callbacks_.video &&
                 !self.owner.callbacks_.video({packet->data, packet->size}, packet->timestamp))
                 self.awaiting_keyframe = self.needs_keyframe = true;
@@ -722,11 +735,12 @@ void LunaStreamSession::Stream(Connection& connection)
         {
             last_state = state;
             if (state == PEER_CONNECTION_COMPLETED)
-            {
                 completed_at = now;
-                media_stage.reset();
-            }
             Report("WebRTC " + std::string(peer_connection_state_to_string(state)));
+            // After the report, so the journal shows the state line before the
+            // stage end, which is the order the console checklist reads.
+            if (state == PEER_CONNECTION_COMPLETED)
+                media_stage.reset();
         }
         if (state == PEER_CONNECTION_FAILED || state == PEER_CONNECTION_CLOSED ||
             state == PEER_CONNECTION_DISCONNECTED || now - connection.last_media > 35s)
