@@ -3,6 +3,7 @@
 #include <orbis/Net.h>
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netdb.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -137,14 +138,43 @@ int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attr,
  */
 extern int __real_clock_gettime(clockid_t clock_id, struct timespec *value);
 
+/* The whole monotonic family is suspect on this firmware, not just
+ * CLOCK_MONOTONIC: libcurl picks CLOCK_MONOTONIC, but pthread timeouts and
+ * third-party code can ask for the raw or precise variant. All of them are
+ * served from the wall clock that the journal's own timestamps prove. */
+static int is_monotonic_clock(clockid_t clock_id)
+{
+    if (clock_id == CLOCK_MONOTONIC) return 1;
+#ifdef CLOCK_MONOTONIC_RAW
+    if (clock_id == CLOCK_MONOTONIC_RAW) return 1;
+#endif
+#ifdef CLOCK_MONOTONIC_PRECISE
+    if (clock_id == CLOCK_MONOTONIC_PRECISE) return 1;
+#endif
+#ifdef CLOCK_MONOTONIC_FAST
+    if (clock_id == CLOCK_MONOTONIC_FAST) return 1;
+#endif
+#ifdef CLOCK_UPTIME
+    if (clock_id == CLOCK_UPTIME) return 1;
+#endif
+#ifdef CLOCK_UPTIME_PRECISE
+    if (clock_id == CLOCK_UPTIME_PRECISE) return 1;
+#endif
+    return 0;
+}
+
 int __wrap_clock_gettime(clockid_t clock_id, struct timespec *value)
 {
-    if (clock_id != CLOCK_MONOTONIC)
+    if (!value) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!is_monotonic_clock(clock_id))
         return __real_clock_gettime(clock_id, value);
 
     struct timespec wall;
     if (__real_clock_gettime(CLOCK_REALTIME, &wall) != 0)
-        return -1;
+        return -1; /* errno was set by the real call */
 
     long long now = (long long)wall.tv_sec * 1000000000LL + wall.tv_nsec;
     static long long last = 0;

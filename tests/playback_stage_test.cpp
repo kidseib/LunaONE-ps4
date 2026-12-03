@@ -94,7 +94,17 @@ int main()
     assert(normalised.stage == "decoderstageevil");
     assert(ReadRaw((home / "playback-stage.txt").string()).empty());
 
+    // A marker written by another build is reported and dropped, not counted:
+    // alpha.11's decoder crash must not force software decoding in alpha.12.
+    lunanx::MarkPlaybackStage("decoder_create");
+    lunanx::SetPlaybackBuildIdentity("alpha.13-test"); // the marker came from alpha.12
+    const auto stale = lunanx::ConsumePlaybackCrash();
+    assert(stale.stage.empty());
+    assert(lunanx::PlaybackCrashCount() == 0);
+    assert(lunanx::PlaybackCrashStage().empty());
+    assert(ReadRaw((home / "playback-stage.txt").string()).empty());
+
     std::filesystem::remove_all(home);
-    std::printf("playback_stage: crash marker, counting and recovery verified\n");
+    std::printf("playback_stage: crash marker, counting, staleness and recovery verified\n");
     return 0;
 }

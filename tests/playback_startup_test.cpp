@@ -56,35 +56,54 @@ int main()
         Trace trace;
         const auto outcome = RunPlaybackStartup({
             Step(StartupStage::Renderer, trace),
-            Step(StartupStage::Audio, trace),
             Step(StartupStage::Decoder, trace),
+            Step(StartupStage::Audio, trace),
             Step(StartupStage::Session, trace),
             Step(StartupStage::Start, trace),
         });
         assert(outcome.ok);
         assert(outcome.completed == 5);
+        // Decoder before audio: Alpha 11's log stopped between the audio device
+        // and decoder creation, so the decoder must own that window alone.
         assert(Join(trace.events) ==
-               "run:renderer,run:audio,run:decoder,run:session,run:start");
+               "run:renderer,run:decoder,run:audio,run:session,run:start");
     }
 
     // A decoder that cannot start (what a failed std::thread construction looks
-    // like) stops the sequence before the session exists, and the audio stage
-    // that already succeeded is undone.
+    // like) stops the sequence before the audio device exists, so nothing else
+    // is opened and only the renderer is undone.
     {
         Trace trace;
         const auto outcome = RunPlaybackStartup({
             Step(StartupStage::Renderer, trace),
-            Step(StartupStage::Audio, trace),
             Step(StartupStage::Decoder, trace, true),
+            Step(StartupStage::Audio, trace),
             Step(StartupStage::Session, trace),
             Step(StartupStage::Start, trace),
         });
         assert(!outcome.ok);
         assert(outcome.failed == StartupStage::Decoder);
-        assert(outcome.completed == 2);
+        assert(outcome.completed == 1);
         assert(outcome.error == "decoder failed");
+        assert(Join(trace.events) == "run:renderer,run:decoder,undo:renderer");
+    }
+
+    // An audio device that cannot open is undone after the decoder, in reverse
+    // order, and the session never starts.
+    {
+        Trace trace;
+        const auto outcome = RunPlaybackStartup({
+            Step(StartupStage::Renderer, trace),
+            Step(StartupStage::Decoder, trace),
+            Step(StartupStage::Audio, trace, true),
+            Step(StartupStage::Session, trace),
+            Step(StartupStage::Start, trace),
+        });
+        assert(!outcome.ok);
+        assert(outcome.failed == StartupStage::Audio);
+        assert(outcome.completed == 2);
         assert(Join(trace.events) ==
-               "run:renderer,run:audio,run:decoder,undo:audio,undo:renderer");
+               "run:renderer,run:decoder,run:audio,undo:decoder,undo:renderer");
     }
 
     // The first stage failing undoes nothing and does not run any other stage.
