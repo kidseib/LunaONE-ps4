@@ -7,12 +7,21 @@ the USB stick inserted: the journal is mirrored to it as `ps4-runtime.log`.
 
 ## 1. The default is the United States
 
-Do not sign in yet. On the first screen press **Triangle: choose Amazon
-country**. The picker must open on `United States (amazon.com)`, not France.
-Move once to Canada, press **Cross**, then **Circle** at the activation
-screen: the picker must reopen on Canada and the journal must carry
-`market_selected market=ca saved=1`. Choose United States again, press
-**Circle** in the picker to return to the first screen, and check the journal:
+Do this on a fresh install, before an account is saved: the Alpha 9 default was
+France, and a stored account keeps its own country by design. If an account is
+already stored, press **Cross**, then **Triangle** on the saved-account screen;
+its picker opens on that account's country (section 3 changes it).
+
+On the first screen press **Triangle: choose Amazon country**. The picker must
+open on `United States (amazon.com)`, not France.
+
+Check that the choice is stored: move once to Canada, press **Cross**, then
+**Circle** at the activation screen. The picker must reopen on Canada and the
+journal must carry `market_selected market=ca saved=1`. Choose United States
+and press **Cross**; at the activation screen press **Circle** again. The
+picker must reopen on `United States (amazon.com)` with
+`market_selected market=com saved=1`. Press **Circle** to leave the picker.
+Do not start section 2 until the picker shows the United States.
 
 | Line | Expected |
 | --- | --- |
@@ -24,8 +33,10 @@ screen: the picker must reopen on Canada and the journal must carry
 
 ## 2. Sign in with the US store
 
-From the first screen press **Cross**, keep the picker on United States and
-press **Cross** again. The activation screen must show
+From the first screen press **Cross**. The picker opens on the stored
+preference, which section 1 left on United States; if it shows any other
+country, move to `United States (amazon.com)` before pressing **Cross**. The
+activation screen must show
 `https://www.amazon.com/code`, a five-character code and `expires in 10 min`.
 Open that address, approve the code, and watch the screen change on each poll.
 
@@ -47,10 +58,11 @@ picker (Circle there leaves to the first screen); the app must not stop.
 
 ## 3. Change country without reinstalling
 
-Exit to the first screen, start the app again and press **Triangle** on the
-saved-account screen. The picker must open on the account's own country
-(United States after section 2). Press **Circle**: the saved account must
-still be offered, because backing out of the picker changes nothing.
+Exit to the first screen, start the app again and press **Cross** to open the
+saved account (the first screen has no country choice once an account is
+stored), then press **Triangle**. The picker must open on the account's own
+country (United States after section 2). Press **Circle**: the saved account
+must still be offered, because backing out of the picker changes nothing.
 
 Press **Triangle** again, choose another country, press **Cross**, then
 **Circle** at the activation screen. The saved account must still load and the

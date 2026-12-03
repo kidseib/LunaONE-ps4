@@ -37,6 +37,18 @@ int main()
     assert(loaded.height == 720 && loaded.mbps == 10 && loaded.fps == 30 && !loaded.automatic);
     assert(loaded.swap_ab && !loaded.swap_xy && loaded.invert_left_y && !loaded.virtual_keyboard && loaded.fullscreen);
 
+    // The Amazon country chosen before sign-in survives a restart. An empty
+    // value means no choice yet, which the sign-in resolves to the US.
+    settings.market = "ca";
+    assert(SavePlaybackPreferences(settings));
+    assert(LoadPlaybackPreferences().market == "ca");
+    settings.market = "com";
+    assert(SavePlaybackPreferences(settings));
+    assert(LoadPlaybackPreferences().market == "com");
+    settings.market.clear();
+    assert(SavePlaybackPreferences(settings));
+    assert(LoadPlaybackPreferences().market.empty());
+
     // Each controller row of the settings screen changes only its option.
     auto rows = PlaybackChoices(loaded);
     for (std::size_t i = 0; i < rows.size(); ++i)
