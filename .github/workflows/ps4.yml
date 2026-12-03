@@ -118,41 +118,41 @@ jobs:
           Automated build from the `ps4-port` branch with the pinned OpenOrbis
           toolchain, validated with PkgTool and checksummed below.
 
-          ## Alpha 9: the application uses the verified transport
+          ## Alpha 10: the Amazon country is chosen, and the United States is the default
 
-          Alpha 8 proved the native transport on hardware (codepair 200, 415
-          bytes, tls=0) while `curl_multi_init()` returned null and every libcurl
-          transfer failed with 27 in 0 ms. Alpha 9 stops asking libcurl to make
-          the application's requests:
+          Alpha 9 installed and launched on PS4 firmware 14.020.001 with GoldHEN.
+          Sign-in always opened amazon.fr/code and the journal recorded
+          `market=fr`, although the player is in the United States.
 
-          - **Every PS4 request uses the native transport.** `HttpClient::Request`
-            (and therefore `Get`, `Post`, sign-in, registration polling, token
-            refresh, catalog, artwork and session creation) never invokes
-            libcurl on the console. `DownloadToFile` writes a bounded native body
-            with a cancel check, and `MeasureTcpHandshakeLatencyMs` is a native
-            TCP connect, so no path can hang waiting for the broken library or
-            repeat a request it already sent. Desktop builds keep libcurl.
-          - **Response fidelity.** The transport now keeps Amazon's
-            `x-amzn-errortype`, treats a body shorter than its `Content-Length`
-            as `body:short` instead of a successful partial JSON, keeps chunked
-            framing strict, refuses an `https` to `http` redirect and drops
-            `Authorization`/`Cookie` on a host change.
-          - **Self-check verdicts.** libcurl is an optional compatibility probe:
-            a working curl still passes, a known console failure is an
-            information line, and `transport native` is printed first so every
-            later line is read against the transport the app uses. An
-            `auth stages` line names how far sign-in can go.
-          - **Readable log.** The mode fix from alpha 8 is unchanged; the
-            verifier now counts the file's real lines (alpha 8 printed `lines=`
-            from a boolean, which read as "one line" on a 13 KB file) and scans
-            the whole file, not its first 2 KiB, for URLs and token fields.
+          - **France was the default, not a stored choice.** `AmazonMarkets()`
+            lists France first, the country picker started at index 0, and an
+            empty or unknown market resolved to the first row. A fresh install
+            therefore registered the device on amazon.fr. The default is now
+            amazon.com, and an unknown value no longer falls back to France.
+          - **The country is chosen and kept.** The picker opens on the saved
+            device's country, then the saved preference, then the United States.
+            The first screen and the saved-account screen both offer a country
+            change, so a wrong choice no longer needs a reinstall.
+          - **The whole US flow moves, not only the displayed URL.** codepair and
+            registration use api.amazon.com, the activation page is
+            www.amazon.com/code, cookies are for .amazon.com, and token refresh,
+            deregistration, the Luna origin and the proxy region all derive from
+            the same market row.
+          - **Sign-in is observable.** `codepair_ready` names the market and
+            hosts, `device_code_poll` records each attempt and outcome, and
+            expiry and cancellation have their own lines. No code, token or
+            cookie is logged.
+          - **A refused saved device recovers.** If Amazon no longer accepts the
+            stored device, its data is erased and sign-in returns to the country
+            picker instead of ending the app.
+          - **Self-check.** Three lines name the default market, the number of
+            complete country rows and the US hosts, next to the codepair probe.
 
-          **Hardware status:** native HTTP, native HTTPS (status 403, tls=0),
-          native codepair (200, 415 bytes), memory, DNS, certificates and the
-          public log are verified on PS4 firmware 14.020.001. Complete login
-          (activation code, token, catalog) is **not yet verified on hardware**;
-          this build makes the application path use the transport that already
-          works, and `docs/ALPHA9-FINDINGS.md` records what to send back.
+          **Hardware status:** alpha 9 launched on firmware 14.020.001 and the
+          French default was reproduced there. Alpha 10's country selection and
+          its US sign-in flow have **not yet run on a PS4**; no authentication or
+          gameplay success is claimed. `docs/ALPHA10-CONSOLE-CHECKLIST.md` lists
+          the journal lines to send back.
 
           ### Built from
 
@@ -162,6 +162,9 @@ jobs:
             cat "build/ci/dist/LunaONE-PS4-${label}.pkg.sha256"
             printf '```\n'
           } > build/ci/release-body.md
+          # The heredoc sits inside a YAML block, so its lines carry the YAML
+          # indentation; remove it or Markdown renders the notes as code.
+          sed -i 's/^          //' build/ci/release-body.md
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:

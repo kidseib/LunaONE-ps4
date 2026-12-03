@@ -1,0 +1,80 @@
+# Alpha 10 console checklist - Amazon country and sign-in
+
+Install `LunaONE-PS4-alpha.10.pkg`, run LunaONE on firmware 14.020.001, and keep
+the USB stick inserted: the journal is mirrored to it as `ps4-runtime.log`.
+`build-commit.txt` in the release names the exact source commit and
+`LunaONE-PS4-alpha.10.pkg.sha256` is the checksum to compare.
+
+## 1. The default is the United States
+
+Do not sign in yet. On the first screen press **Triangle: choose Amazon
+country**. The picker must open on `United States (amazon.com)`, not France.
+Press **Circle** to leave and check the journal:
+
+| Line | Expected |
+| --- | --- |
+| `boot_env` | `build=alpha.10 firmware=14.020.001` |
+| self-check `auth default market` | `market=com store=amazon.com` |
+| self-check `auth markets` | `14 countries complete` |
+| self-check `auth us endpoints` | `api.amazon.com www.amazon.com luna.amazon.com` |
+| self-check `native amazon codepair` | `status=200 tls=0` |
+
+## 2. Sign in with the US store
+
+From the first screen press **Cross**, keep the picker on United States and
+press **Cross** again. The activation screen must show
+`https://www.amazon.com/code`, a five-character code and `expires in 10 min`.
+Open that address, approve the code, and watch the screen change on each poll.
+
+| Line | Expected |
+| --- | --- |
+| `market_selected` | `market=com` |
+| `codepair_ready` | `market=com api=api.amazon.com verify=https://www.amazon.com/code` |
+| `device_code_received` | `market=com expires_min=10` |
+| `device_code_poll` | `attempt=1 outcome=pending status=401`, then `outcome=success status=200` |
+| `registered` | `market=com cookies=N` |
+| `device_signin_saved` | `market=com` |
+| `account_signin_start` | `market=com` |
+| `account_signin_ok`, `catalog_received` | `games=N` with N > 0 |
+
+If the code expires instead, the screen must say so and the journal must carry
+`device_code_expired market=com attempts=N`. **Circle** during the wait must log
+`device_code_cancelled market=com` and return to the menu.
+
+## 3. Change country without reinstalling
+
+Press **Circle** to exit the app, start it again, and press **Triangle** on the
+saved-account screen (or the first screen). Choose another country, press
+**Cross**, then **Circle** before signing in. Restart: the picker must open on
+that country, which proves the choice was saved. Choose United States again
+before signing in; the saved account must still load.
+
+## 4. Streaming and decoder (unchanged from Alpha 9)
+
+Play one game and let it run for 30 seconds:
+
+| Line | Expected |
+| --- | --- |
+| `quality_profile` | `profile=0` (Low) |
+| `video_codec` | `payload=96 ... fallback_offered=no` |
+| `playback_start` | `height=720 fps=30` |
+| `decoder_selected`, `decoder_ready` | `backend=sceVideodec2` |
+| `decoder_hardware` | `dpb=4 frame_slots=6` |
+| `first_video_presented` | width/height/backend |
+| `audio_ready` | `enabled=1` |
+| `playback_progress` | every 5 s with `video_dropped=` and `backend=` |
+| `controller_connected` | present when the pad is on |
+
+A `decoder_switch from=sceVideodec2 to=software reason=...` means the stream
+continued on the software decoder; send the reason either way.
+
+## Failure lines to send
+
+- `application_error <reason>` - the app stopped; the reason is on screen.
+- `playback_failed <reason>` - the stream driver threw.
+- `session_error` followed by `stream_reconnect attempt=N delay_ms=...`.
+- `saved_signin_rejected` - the stored device was refused and sign-in restarted.
+
+Collect the log with **Square** on any message screen, or from the USB stick
+(`ps4-runtime.log`), and send it with a photo of the activation and error
+screens. Authentication and gameplay are unverified until this run.

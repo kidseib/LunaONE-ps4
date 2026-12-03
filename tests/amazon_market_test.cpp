@@ -24,13 +24,12 @@ namespace
 using namespace lunanx;
 std::deque<HttpResponse> replies;
 std::vector<std::string> urls;
-std::string store = "com";
 int creates = 0, polls = 0, progress = 0;
 
-HttpResponse Pair()
+HttpResponse Pair(int lifetime = 30)
 {
-    return {200, "{\"public_code\":\"ABCDE\",\"private_code\":\"test-private\",\"expires_in\":30,"
-                 "\"polling_interval_in_seconds\":1}", {}};
+    return {200, "{\"public_code\":\"ABCDE\",\"private_code\":\"test-private\",\"expires_in\":" +
+                 std::to_string(lifetime) + ",\"polling_interval_in_seconds\":1}", {}};
 }
 HttpResponse Success()
 {
@@ -178,7 +177,6 @@ int main()
     // A different market keeps its own store while using the shared identity
     // host, exactly as the European accounts already do.
     replies = {{401, R"({"response":{"error":{"code":"Unauthorized"}}})", {}}, Success()};
-    store = "nl";
     auto dutch = AmazonAuth::SignInWithCode("nl", [](const DeviceCodeChallenge& challenge) {
         assert(challenge.verification_url == "https://www.amazon.de/code");
     }, [] { return false; });
@@ -193,7 +191,8 @@ int main()
     assert(ClassifyDeviceCodePoll(503, "", false) == Result::Retry);
     assert(ClassifyDeviceCodePoll(403, "Unauthorized", false) == Result::Rejected);
 
-    // An expired code ends with the message that tells the player what to do.
+    // An expired code asks for no registration and ends with the message that
+    // tells the player what to do.
     replies.clear();
     MustFail([] {
         AmazonAuth::SignInWithCode("com", [](const DeviceCodeChallenge&) {}, [] { return false; });

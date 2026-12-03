@@ -3,6 +3,62 @@
 Every entry states what was verified and where. A package that has not run on a
 console is not "working"; it is "builds and validates".
 
+## alpha.10 — the Amazon country is chosen, United States by default
+
+Package `LunaONE-PS4-alpha.10.pkg`, built by CI from `ps4-port`; the release
+names the exact source commit and ships it as `build-commit.txt`. Alpha 9
+launched on firmware 14.020.001 and reproduced the French default.
+
+### Fixed
+
+- **A fresh install signed in to Amazon France.** The market table lists France
+  first, the country picker started at index 0 and `FindAmazonMarket("")`
+  returned the first row, so a US player got `amazon.fr/code` and a French
+  device registration. `DefaultAmazonMarket()` is amazon.com, the picker opens
+  on the saved device's country, then the saved preference, then the United
+  States, and an unknown value no longer falls back to France.
+- **The country is kept and changeable.** The first screen and the saved-account
+  screen offer a country change; the choice is written to the playback settings
+  and reused on the next launch, so a wrong country does not need a reinstall.
+- **The whole US flow follows the country.** codepair and registration use
+  `api.amazon.com`, the activation page is `www.amazon.com/code`, cookies are
+  for `.amazon.com`, and token refresh, deregistration, the Luna origin and the
+  proxy region derive from the same market row; only the codepair URL was
+  never the problem.
+- **A saved device Amazon refuses is recoverable.** `SignInRequired` from the
+  stored account erases the device data and returns to the country picker
+  instead of ending the app with `application_error`.
+- **Sign-in errors are actionable and in English.** Cancellation, expiry,
+  refusal and an incomplete response each say what happened and what to do,
+  and `SetUiLanguage("en")` now runs before the first request.
+
+### Added
+
+- Sanitised auth diagnostics: `codepair_ready` (market and hosts),
+  `device_code_poll` (attempt, outcome, status), `device_code_expired`,
+  `device_code_cancelled`, `saved_signin_erased`, `saved_signin_rejected` and
+  `market_selection_saved`. No code, token or cookie is formatted into a line.
+- Self-check lines `auth default market`, `auth markets` and `auth us
+  endpoints`, next to the `native amazon codepair` probe.
+- `tests/amazon_market_test.cpp`: default region, unknown-value fallback,
+  marketplace switching, the US endpoints end to end, polling progress, polling
+  classification and token persistence through `Save`/`Load`/`Erase`.
+
+### Unchanged on purpose
+
+- Native HTTPS with mandatory certificate and host-name verification, the
+  hardware H.264 decoder, the software fallback and the stream driver are not
+  touched.
+- `/data/lunaone` stays `0700`; no credential is written to a log or a public
+  file.
+
+### Verification
+
+- Host suite (including the new market test), PS4 cross-build, `pkg_validate`,
+  package and checksum run in CI.
+- **Not verified on a PS4.** Authentication and gameplay are unverified until
+  the Alpha 10 console run.
+
 ## alpha.9 — the application uses the verified transport
 
 Package `LunaONE-PS4-alpha.9.pkg`, built by CI from `ps4-port`; the release
