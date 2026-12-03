@@ -6,4 +6,5 @@
 // Both are textually included here, in this order, and share the reporting
 // helpers declared in the first section.
 #include "selfcheck_system.inc"
+#include "luna/amazon_auth.hpp"
 #include "selfcheck_network.inc"
