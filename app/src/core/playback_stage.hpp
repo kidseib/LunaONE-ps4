@@ -28,6 +28,17 @@ void MarkPlaybackStage(const std::string& stage);
 // never looks like a crash.
 void ClearPlaybackStage();
 
+// Writes the marker only when no other step owns it, and reports whether it
+// did. A long step (session start) can still be in flight when the first video
+// decode happens; overwriting its marker would blame the decoder for a fault in
+// that step, which is the mistake this whole mechanism exists to avoid.
+bool MarkPlaybackStageIfIdle(const std::string& stage);
+
+// Removes the marker only when it still names this stage. A step that does not
+// own the whole playback lifetime must not delete a marker written after its
+// own.
+void ClearPlaybackStageIf(const std::string& stage);
+
 struct PlaybackRecovery
 {
     // Empty when the previous run cleared its marker (or never wrote one).

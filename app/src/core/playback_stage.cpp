@@ -160,6 +160,41 @@ void ClearPlaybackStage()
     }
 }
 
+bool MarkPlaybackStageIfIdle(const std::string& stage)
+{
+    try
+    {
+        std::lock_guard lock(g_stage_mutex);
+        if (!ReadStageFile(StagePath()).empty())
+            return false;
+        std::ofstream stream(StagePath(), std::ios::binary | std::ios::trunc);
+        if (!stream.is_open())
+            return false;
+        stream << "stage=" << NormalizeStage(stage) << "\nbuild=" << g_build << "\n";
+        stream.flush();
+        stream.close();
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+void ClearPlaybackStageIf(const std::string& stage)
+{
+    try
+    {
+        std::lock_guard lock(g_stage_mutex);
+        if (ReadStageFile(StagePath()) != NormalizeStage(stage))
+            return;
+        RemoveFile(StagePath());
+    }
+    catch (...)
+    {
+    }
+}
+
 PlaybackRecovery ConsumePlaybackCrash()
 {
     PlaybackRecovery recovery;

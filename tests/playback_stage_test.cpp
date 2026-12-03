@@ -94,6 +94,16 @@ int main()
     assert(normalised.stage == "decoderstageevil");
     assert(ReadRaw((home / "playback-stage.txt").string()).empty());
 
+    // A step that does not own the whole playback lifetime must not overwrite
+    // another step's marker, and must not clear one written after its own.
+    lunanx::MarkPlaybackStage("session");
+    assert(!lunanx::MarkPlaybackStageIfIdle("decoder_first_decode"));
+    lunanx::ClearPlaybackStageIf("decoder_first_decode");
+    assert(lunanx::ConsumePlaybackCrash().stage == "session");
+    assert(lunanx::MarkPlaybackStageIfIdle("decoder_first_decode"));
+    lunanx::ClearPlaybackStageIf("decoder_first_decode");
+    assert(lunanx::ConsumePlaybackCrash().stage.empty());
+
     // A marker written by another build is reported and dropped, not counted:
     // alpha.11's decoder crash must not force software decoding in alpha.12.
     lunanx::MarkPlaybackStage("decoder_create");
