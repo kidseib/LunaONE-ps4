@@ -24,12 +24,13 @@ namespace
 using namespace lunanx;
 std::deque<HttpResponse> replies;
 std::vector<std::string> urls;
+int pair_lifetime = 30;
 int creates = 0, polls = 0, progress = 0;
 
-HttpResponse Pair(int lifetime = 30)
+HttpResponse Pair()
 {
     return {200, "{\"public_code\":\"ABCDE\",\"private_code\":\"test-private\",\"expires_in\":" +
-                 std::to_string(lifetime) + ",\"polling_interval_in_seconds\":1}", {}};
+                 std::to_string(pair_lifetime) + ",\"polling_interval_in_seconds\":1}", {}};
 }
 HttpResponse Success()
 {
@@ -192,8 +193,9 @@ int main()
     assert(ClassifyDeviceCodePoll(403, "Unauthorized", false) == Result::Rejected);
 
     // An expired code asks for no registration and ends with the message that
-    // tells the player what to do.
+    // tells the player what to do: a one-second code, no queued reply.
     replies.clear();
+    pair_lifetime = 1;
     MustFail([] {
         AmazonAuth::SignInWithCode("com", [](const DeviceCodeChallenge&) {}, [] { return false; });
     });

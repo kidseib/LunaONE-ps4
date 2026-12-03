@@ -36,8 +36,9 @@ launched on firmware 14.020.001 and reproduced the French default.
 
 - Sanitised auth diagnostics: `codepair_ready` (market and hosts),
   `device_code_poll` (attempt, outcome, status), `device_code_expired`,
-  `device_code_cancelled`, `saved_signin_erased`, `saved_signin_rejected` and
-  `market_selection_saved`. No code, token or cookie is formatted into a line.
+  `device_code_cancelled`, `saved_signin_erased`, `saved_signin_rejected`, and
+  `market_selected` now also records `saved=1|0`. No code, token or cookie is
+  formatted into a line.
 - Self-check lines `auth default market`, `auth markets` and `auth us
   endpoints`, next to the `native amazon codepair` probe.
 - `tests/amazon_market_test.cpp`: default region, unknown-value fallback,
@@ -246,6 +247,6 @@ records. Console result: sign-in failed at `create/codepair` with
 
 ## alpha.5 — first console run
 
-Boot, 720p text UI, `/data/lunaone`, DualShock 4 input, `sceNetInit`, NetCtl and
+Boot, 720p text UI, DualShock 4 input, `/data/lunaone`, `sceNetInit`, NetCtl and
 `psa_crypto_init` verified on hardware. The first HTTPS request failed with
 `curl 27`.
