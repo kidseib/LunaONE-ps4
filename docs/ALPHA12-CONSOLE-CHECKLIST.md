@@ -82,8 +82,27 @@ playback_stage stage=start phase=end
 first_video_presented width=... height=... backend=... elapsed_ms=...
 ```
 
+`session_stage stage=<name> phase=begin|end` brackets the steps of the media
+worker itself, which `playback_stage stage=start` does not cover: `Start()`
+returns as soon as the thread is spawned, so its marker is gone before this work
+begins. A healthy run shows `session_worker`, `session_eligibility`,
+`session_transport`, `session_regions`, `session_sdp`, `session_provision` and
+`session_answer` each begin and end, then `session_media` begins and ends when
+the transport reports `WebRTC completed`. These lines interleave with the app
+thread's, so order between the two groups is not a signal; the begin/end pairs
+are.
+
 What the stops mean:
 
+- Log ends at `session_stage stage=<name> phase=begin` → the next boot reports
+  `playback_crash_recovered stage=<name>`. `session_transport` is libpeer's own
+  threads and sockets, `session_provision` the session request and its polling,
+  `session_answer` answer validation and DTLS setup. These do not change the
+  decoder mode; send the last ten lines.
+- `session_stage ... phase=begin owner=decoder_first_decode` → the decoder still
+  owned the crash marker because no picture had arrived yet. The session step
+  kept its journal line but not the marker, so a crash there is still attributed
+  to the decoder and selects software decoding. Send that line.
 - Log ends at `decoder_stage stage=<name> phase=begin` → the next boot logs
   `playback_crash_recovered stage=<name>`, and that is the exact firmware call
   to investigate. Send the last ten lines. `stage=decoder_first_decode` means
