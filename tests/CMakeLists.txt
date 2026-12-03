@@ -18,6 +18,9 @@ lunaone_test(h264_preset_coverage)
 lunaone_test(luna_recent_catalog)
 lunaone_test(menu_and_metrics)
 lunaone_test(playback_interface)
+lunaone_test(playback_startup)
+lunaone_test(playback_stage)
+lunaone_test(platform_clock)
 lunaone_test(recent_games)
 lunaone_test(search_match)
 lunaone_test(luna_sdp)
@@ -43,7 +46,7 @@ endif()
 # the recorded checksum still matches. Skipped on hosts without bash/openssl.
 add_test(NAME tls_config_check
     COMMAND "${CMAKE_COMMAND}"
-            -DCONFIG=${CMAKE_CURRENT_SOURCE_DIR}/../third_party/streaming/lunacore_dtls_config.h
+            -DCONFIG=${CMAKE_CURRENT_SOURCE_DIR}/../third_party/streaming/lunacore_config.h
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tls_config_test.cmake")
 
 # The console docs name journal events; a renamed event must not leave a stale

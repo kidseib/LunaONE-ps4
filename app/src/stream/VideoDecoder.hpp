@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
+#include "core/playback_preferences.hpp"
 #include "stream/VideoFrame.hpp"
 
 #include <memory>
@@ -36,6 +37,13 @@ class VideoDecoder
 
 // PS4: the hardware decoder while it is healthy, the FFmpeg decoder otherwise.
 // Every other platform: the software decoder.
-std::unique_ptr<VideoDecoder> CreateVideoDecoder(int fps);
+//
+// |preference| is the player's diagnostic mode. Software never touches the
+// libSceVideodec2 path at all, which is what makes it usable on a console where
+// that path crashes the process. Hardware starts on sceVideodec2 only and throws
+// when it cannot open, instead of hiding the failure behind a silent fallback.
+// Automatic is the normal mode: hardware first, software at runtime if needed.
+std::unique_ptr<VideoDecoder> CreateVideoDecoder(int fps,
+                                                 PlaybackDecoder preference = PlaybackDecoder::Automatic);
 
 } // namespace lunanx::video
