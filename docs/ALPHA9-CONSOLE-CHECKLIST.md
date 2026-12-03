@@ -23,7 +23,7 @@ account, a writable directory or a network.
 | Sign-in wait | activation code on screen | nothing per poll (open item) | Circle cancel, expiry after `expires_in` (1 h) and a refused code all leave this screen; the next row says how they appear |
 | Sign-in failure | `LunaONE stopped` with the reason | `application_error` with `Connexion annulée.`, `Le code de connexion a expiré. Réessaie.` or the Amazon refusal text | that message is what tells cancel, expiry and refusal apart |
 | Catalog | game list | `catalog_received games=N` (failures: `application_error`) | `games=0` = account has no entitlement, not a network fault |
-| Negotiation | game picture | `quality_profile profile=0 h264=... transport_cc=...` and `video_codec payload=98 profile_level_id=... fallback_offered=...` | the second line names the profile-level-id the answer really carries |
+| Negotiation | game picture | `quality_profile profile=0 h264=baseline transport_cc=...` and `video_codec payload=96 profile_level_id=42e01f fallback_offered=no` | payload 96 is the shipped `Low` path; a Main/High offer adds payload 98 (and `fallback_offered=yes`), both backed by presets |
 | Playback start | game picture | `playback_start height=720 fps=30` | with `Low` this is 720p30, i.e. level 3.1 (`...1f`) |
 | Decoder choice | picture, no freeze | `decoder_selected backend=sceVideodec2` and `decoder_ready backend=sceVideodec2` | `backend=software` means the hardware path was not used |
 | Decoder init | picture | `decoder_hardware backend=sceVideodec2 profile=100 level=42 pipe=N dpb=4 frame_slots=6 frame_bytes=N` | absent with `decoder_ready` present = decoder creation failed, and the stream fell back |
@@ -48,8 +48,8 @@ rendered pictures; there is no per-presented-frame counter.
 - `playback_failed <reason>` - the stream driver itself threw (`Play()`); the
   screen is `Luna stream ended`.
 - `session_error <reason>` (Luna layer) - a session attempt ended; it is followed
-  by `stream_reconnect attempt=N delay_ms=...` (five attempts, 1/2/4/8 s delays,
-  a sixth failure is final).
+  by `stream_reconnect attempt=N delay_ms=...` (five attempts, 1/2/4/8 s delays;
+  the fifth failure is final).
 - `PS4 audio output stopped` - the picture stops on purpose; report the line.
 
 ## Collecting diagnostics
