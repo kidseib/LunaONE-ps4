@@ -3,6 +3,7 @@
 
 #include "app_paths.hpp"
 #include "atomic_file_replace.hpp"
+#include "runtime_journal.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -55,6 +56,27 @@ std::string ReadStageFile(const std::string& path)
         if (end != std::string::npos)
             value.resize(end);
         return NormalizeStage(value);
+    }
+    return {};
+}
+
+// The build identity that wrote a marker. A marker from another binary does
+// not describe this one, so it is reported and dropped instead of escalated.
+std::string ReadBuildFile(const std::string& path)
+{
+    std::ifstream stream(path);
+    if (!stream.is_open())
+        return {};
+    std::string line;
+    while (std::getline(stream, line))
+    {
+        if (line.rfind("build=", 0) != 0)
+            continue;
+        std::string value = line.substr(6);
+        const auto end = value.find_first_of("\r\n\t ");
+        if (end != std::string::npos)
+            value.resize(end);
+        return value;
     }
     return {};
 }
@@ -147,6 +169,21 @@ PlaybackRecovery ConsumePlaybackCrash()
         recovery.stage = ReadStageFile(StagePath());
         if (recovery.stage.empty())
             return recovery;
+
+        const std::string marker_build = ReadBuildFile(StagePath());
+        if (!marker_build.empty() && marker_build != "unknown" && g_build != "unknown" &&
+            marker_build != g_build)
+        {
+            // Alpha 12 changes the decoder path, so an alpha.11 crash record must
+            // not force software decoding forever. The fault is still reported,
+            // and the record is dropped rather than counted.
+            LogRuntimeEvent("ps4", "playback_crash_stale",
+                "stage=" + recovery.stage + " build=" + marker_build + " current=" + g_build);
+            RemoveFile(StagePath());
+            RemoveFile(CrashPath());
+            recovery = PlaybackRecovery{};
+            return recovery;
+        }
 
         // The count belongs to the stage: a different stage is a new fault, not
         // a repeat, and must not inherit the escalation of the previous one.

@@ -123,14 +123,11 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
                     " height=" + std::to_string(VideoOut::Height));
             },
             {}},
-        StartupStep{StartupStage::Audio,
-            [&]
-            {
-                audio = std::make_unique<Audio>(effective);
-                lunanx::LogRuntimeEvent("ps4", "audio_ready",
-                    "enabled=" + std::to_string(effective.audio ? 1 : 0));
-            },
-            [&] { audio.reset(); }},
+        // The decoder is created before the audio device, not after it. Audio's
+        // constructor starts its output thread, and Alpha 11's journal stopped
+        // between these two steps, so an audio-worker fault during decoder
+        // setup would otherwise be recorded as a decoder crash. With the
+        // decoder first, every marker in that window belongs to decoder code.
         StartupStep{StartupStage::Decoder,
             [&]
             {
@@ -140,6 +137,14 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
                     " mode=" + DecoderModeLabel(effective.decoder));
             },
             [&] { decoder.reset(); }},
+        StartupStep{StartupStage::Audio,
+            [&]
+            {
+                audio = std::make_unique<Audio>(effective);
+                lunanx::LogRuntimeEvent("ps4", "audio_ready",
+                    "enabled=" + std::to_string(effective.audio ? 1 : 0));
+            },
+            [&] { audio.reset(); }},
     }, observe);
 
     if (!boot.ok)
