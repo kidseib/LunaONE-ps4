@@ -254,7 +254,7 @@ endif()
 if(LUNAONE_PS4)
     # One source of truth for the build label: it reaches the app through
     # LUNAONE_PS4_BUILD and package.sh through lunaone-version.txt.
-    set(LUNAONE_PS4_VERSION "alpha.9" CACHE STRING "LunaONE PS4 build label")
+    set(LUNAONE_PS4_VERSION "alpha.10" CACHE STRING "LunaONE PS4 build label")
     file(WRITE "${CMAKE_BINARY_DIR}/lunaone-version.txt" "${LUNAONE_PS4_VERSION}\n")
 
     find_path(LUNAONE_PS4_FFMPEG_INCLUDE libavcodec/avcodec.h REQUIRED)

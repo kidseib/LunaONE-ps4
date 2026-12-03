@@ -554,6 +554,28 @@ void CheckCurl(Report& report)
     if (raw)
         curl_easy_cleanup(raw);
 }
+
+// A country mistake must be visible before an account is touched. These lines
+// read the static market table only: no saved device, no token, no request.
+void CheckAuthMarket(Report& report)
+{
+    const auto& markets = lunanx::luna::AmazonMarkets();
+    const auto& fallback = lunanx::luna::FindAmazonMarket("");
+    const auto& default_market = lunanx::luna::DefaultAmazonMarket();
+    bool complete = !markets.empty();
+    for (const auto& market : markets)
+        if (market.code.empty() || market.domain.empty() || market.identity_code.empty() ||
+            market.marketplace_id.empty() || market.country.size() != 2 || market.locale.empty())
+            complete = false;
+    report.Add(default_market.code == "com" && fallback.code == "com",
+               "auth default market",
+               "market=" + default_market.code + " store=amazon." + default_market.domain);
+    report.Add(complete, "auth markets",
+               std::to_string(markets.size()) + " countries complete");
+    report.Add(default_market.identity_code == "com" && default_market.domain == "com",
+               "auth us endpoints",
+               "api.amazon.com www.amazon.com luna.amazon.com");
+}
 } // namespace
 
 SelfCheckResult RunSelfCheck(const std::function<void(const std::string&)>& on_line)
@@ -569,6 +591,7 @@ SelfCheckResult RunSelfCheck(const std::function<void(const std::string&)>& on_l
     CheckNetworkPrimitives(report);
     CheckTlsStack(report);
     CheckNetwork(report);
+    CheckAuthMarket(report);
 
     const std::string summary =
         "self-check: " + std::to_string(report.result.passed) + " ok, " +
