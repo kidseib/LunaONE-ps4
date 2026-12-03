@@ -3,6 +3,110 @@
 Every entry states what was verified and where. A package that has not run on a
 console is not "working"; it is "builds and validates".
 
+## alpha.12 — the playback crash is staged, recoverable, and no longer timed by a broken clock
+
+Package `LunaONE-PS4-alpha.12.pkg`, built by CI from `ps4-port`. **Not yet run on
+a console.** Alpha 11 *was*: firmware 14.020.001 with GoldHEN, installation,
+startup, the US marketplace, authentication, registration, credential saving, the
+Luna token, player login and the 74-game catalog all passed. Selecting a game
+ended the process.
+
+### Diagnosis
+
+- **The process died inside decoder initialization, not in audio or the
+  network.** The journal's last two lines are `playback_start` and
+  `audio_ready`; the next statement in `app/ps4/playback.hpp` is
+  `CreateVideoDecoder`, and neither `decoder_ready` nor any error followed. A
+  native fault in a firmware call or a thread it starts cannot be caught by
+  C++, which is exactly why the log ends without an exception or a shutdown
+  line.
+- **LunaONE was missing two things PSBox does before its first decoder call.**
+  PSBox (`src/media/hw_decoder_ps4.cpp`, GPL-3.0-or-later, adapted under
+  GPL-3.0) loads the VIDEODEC2 sysmodule and its internal worker module first,
+  and allocates the CPU-visible decoder pools in Onion memory, keeping Garlic
+  only for the GPU pool. LunaONE called `sceVideodec2QueryComputeMemoryInfo`
+  with no module bring-up and mapped every pool write-combined. Both are now
+  adopted, with PSBox's notice kept in the file header.
+- **The console's `std::chrono::steady_clock` does not advance with real time.**
+  Request 31 in the Alpha 11 journal began at 04:09:32.635 and ended at
+  04:10:47.655 - 75.0 s - and reported `elapsed_ms=11`. The journal's own
+  timestamps come from `std::chrono::system_clock` and advanced correctly.
+  This is the same fault that stalled Alpha 10's poll loop; Alpha 11 removed it
+  from authentication only. Every streaming deadline was still written against
+  it: TLS/connect timeouts, region latency ranking, session provisioning,
+  keyframe retries, decoder queue age and the audio jitter hold.
+
+### Fixed
+
+- **Playback is a staged sequence with before/after breadcrumbs.**
+  `stream/PlaybackStartup.hpp` runs renderer, audio and decoder (then session and
+  start) in order, logs `playback_stage stage=... phase=begin|end|failed|cleanup`
+  and, on failure, undoes every completed step in reverse. The console cannot
+  catch a native fault, so each risky decoder call also writes its name to
+  `playback-stage.txt` before it and clears it after; `decoder_module`,
+  `decoder_compute_query`, `decoder_compute_alloc`, `decoder_compute_queue`,
+  `decoder_query`, `decoder_memory`, `decoder_create`, `decoder_inputs`,
+  `decoder_frames` are all named in the journal (`decoder_stage`) and on disk.
+- **A crash no longer repeats forever.** On the next start the marker is read,
+  logged as `playback_crash_recovered stage=... count=N`, and a decoder-stage
+  crash switches the install to software decoding
+  (`playback_safe_mode decoder=software`), so the console can play without a
+  menu the tester cannot reach. The record is reset when the first video frame
+  is presented.
+- **Selectable diagnostic modes.** Square on the catalog cycles automatic /
+  hardware-only / software-only and saves it. Software never loads
+  libSceVideodec2, so a console whose hardware path is the fault can still play;
+  hardware-only reports a clear failure instead of quietly using software.
+- **Local playback self-tests, with no Amazon involved.** The self-check now
+  runs, after its existing network probes, `playback render` (colour bars
+  through VideoOut), `playback decoder software` and `playback decoder
+  hardware` (both decode a bundled 128x72 red IDR and verify the picture and a
+  pixel) and `playback audio` (200 ms tone on the same device and grain size the
+  stream uses). Each stage writes the crash marker first, so a fault inside one
+  is named on the next boot. The stream is generated for LunaONE
+  (`stream/SelfTestStream.hpp`), not copied, and the hardware stage is skipped
+  in software safe mode rather than re-entering the path that crashed.
+- **The console's broken monotonic clock is repaired at the libc boundary.**
+  `app/ps4/dns.c` now provides `__wrap_clock_gettime` (linked with
+  `--wrap=clock_gettime`): `CLOCK_MONOTONIC` is served from `CLOCK_REALTIME`,
+  clamped so it never moves backwards. TLS/connect timeouts, region latency,
+  session provisioning, keyframe retries, decoder queue age, the audio jitter
+  hold and UI animation are all written against `std::chrono::steady_clock`, so
+  repairing the symbol repairs every one of them at once, instead of relying on
+  each call site being found.
+- **One clock, also as a type.** `core/platform_clock.hpp` applies the same rule
+  explicitly: the wall clock on PS4, clamped, and `steady_clock` on the host.
+  Playback progress, the decoder queue age and the self-tests name it directly,
+  and its host tests cover monotonic advance, expiry and sub-millisecond
+  resolution.
+- **The self-check says which clock moved.** `clock platform` (a 250 ms sleep
+  measured by `PlatformClock`, verdict) and `clock monotonic` (the same sleep
+  measured by `std::chrono::steady_clock`, evidence) sit next to the existing
+  `clock steady` probe, so the console report shows whether the wrapper took
+  effect without needing the journal.
+- **A failing play returns to the catalog with the reason.** The message names
+  the stage (`Playback could not start (decoder): ...`), the journal records
+  `playback_init_failed stage=... reason=...`, and all partially created objects
+  are released by the sequencer's reverse cleanup.
+
+### Verified here
+
+- Host: 24/24 `ctest` pass, including three new tests:
+  `playback_startup` (order, failure isolation, reverse cleanup, thread-start
+  failure, throwing undo, observer events), `playback_stage` (marker survives,
+  consecutive count, stage change, reset, normalisation) and `platform_clock`
+  (monotonic advance, expired/future deadlines, sub-millisecond resolution).
+- PS4: CI cross-compiles the app and builds the PKG; that is a build result,
+  not gameplay.
+
+### Not verified
+
+No physical console ran Alpha 12. The root cause of the Alpha 11 crash is a set
+of evidence-backed candidates (missing module bring-up, write-combined decoder
+memory), not a reproduced fault: the staged markers are what will name the exact
+call on the next run. Gameplay, catalog-to-stream transition and audio are only
+claimed after `first_video_presented` appears on hardware.
+
 ## alpha.11 — activation polling starts with the code, independent of the console clock
 
 Package `LunaONE-PS4-alpha.11.pkg`, built by CI from `ps4-port`. **Not yet run on
