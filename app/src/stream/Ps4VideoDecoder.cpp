@@ -65,11 +65,9 @@ extern "C"
 // OpenOrbis SDK does not ship a C header for it.
 extern "C"
 {
-    // The OpenOrbis libkernel header does not declare this one; PSBox declares
-    // it with the same shape for its sprx fallback, so the declaration is kept
-    // here next to the call it supports.
-    int sceKernelLoadStartModule(const char* path, std::size_t argc, const void* argv,
-                                std::uint32_t flags, void* option, int* result);
+    // libkernel.h already declares sceKernelLoadStartModule (uint32_t return,
+    // six arguments), so only the libSceVideodec2 entry points, which the SDK
+    // has no header for, are named here.
     int sceVideodec2QueryComputeMemoryInfo(void* memory);
     int sceVideodec2AllocateComputeQueue(const void* config, const void* memory, void** queue);
     int sceVideodec2ReleaseComputeQueue(void* queue);
@@ -239,41 +237,44 @@ void StageEnd(const char* stage, const std::string& detail = {})
 // loaded" (0x80020002) and "not present" (0x8002000e) are different answers.
 bool LoadDecoderModules(std::string* detail)
 {
-    // SCE_SYSMODULE_VIDEODEC2. The OpenOrbis SceSysmodule.h names the public
-    // ids it knows; this one is not among them, so the value PSBox uses is
-    // kept here with that attribution.
-    constexpr int kVideodec2Module = 0x00CF;
-    constexpr int kAlreadyLoaded = static_cast<int>(0x80020002);
+    // ORBIS_SYSMODULE_VIDEODEC2 (0x00CF) and ORBIS_SYSMODULE_INTERNAL_VDECCORE
+    // (0x80000015) are both in the SDK's _types/sysmodule.h, and they are the
+    // same two values PSBox loads by number.
+    // 0x80020002 does not fit a signed 32-bit constant, so the comparison is
+    // made in the unsigned domain the firmware reports.
+    constexpr std::uint32_t kAlreadyLoaded = 0x80020002u;
 
-    const int module = sceSysmoduleLoadModule(kVideodec2Module);
+    const std::int32_t module = sceSysmoduleLoadModule(ORBIS_SYSMODULE_VIDEODEC2);
     std::string log = "module=" + std::to_string(module);
-    const bool present = module == 0 || module == kAlreadyLoaded;
+    const bool present = module == 0 || static_cast<std::uint32_t>(module) == kAlreadyLoaded;
     bool loaded_any = false;
     if (!present)
     {
         // The decoder is split across these libraries on firmware where the
         // sysmodule id is not registered. Loading them is what PSBox does as
         // its first fallback; a load result of "already loaded" is success.
-        for (const char* library : {
-                 "/system/common/lib/libSceVdecCore.sprx",
-                 "/system/common/lib/libSceVdecSavc.sprx",
-                 "/system/common/lib/libSceVdecSavc2.sprx",
-                 "/system/common/lib/libSceVdecwrap.sprx"})
+        static const char* const kDecoderLibraries[] = {
+            "/system/common/lib/libSceVdecCore.sprx",
+            "/system/common/lib/libSceVdecSavc.sprx",
+            "/system/common/lib/libSceVdecSavc2.sprx",
+            "/system/common/lib/libSceVdecwrap.sprx"};
+        for (const char* library : kDecoderLibraries)
         {
-            int result = 0;
-            const int loaded = sceKernelLoadStartModule(library, 0, nullptr, 0, nullptr, &result);
-            log += " " + std::string(library).substr(std::string(library).find_last_of('/') + 1) +
-                   "=" + std::to_string(loaded);
-            const auto code = static_cast<std::uint32_t>(loaded);
-            if (loaded == 0 || code == 0x80020002)
+            // libkernel's own signature: the sixth argument receives the
+            // module's result word; this build does not read it.
+            const std::uint32_t loaded =
+                sceKernelLoadStartModule(library, 0, nullptr, 0, nullptr, nullptr);
+            const std::string name(library);
+            log += " " + name.substr(name.find_last_of('/') + 1) + "=" + std::to_string(loaded);
+            if (loaded == 0 || loaded == 0x80020002u)
                 loaded_any = true;
-            else if (code != 0x8002000e)
+            else if (loaded != 0x8002000eu)
                 log += "!";
         }
     }
     // The compute/decode worker pool. PSBox calls this unconditionally after
     // the public module; it is idempotent.
-    const int internal = sceSysmoduleLoadModuleInternal(0x80000015);
+    const std::uint32_t internal = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_VDECCORE);
     log += " internal=" + std::to_string(internal);
     *detail = log;
     // Without the module (or, on firmware that does not register that id, one
