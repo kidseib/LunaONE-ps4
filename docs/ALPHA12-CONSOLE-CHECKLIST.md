@@ -64,10 +64,6 @@ playback_start build=alpha.12 height=720 fps=30 mbps=5 decoder=automatic audio=1
 playback_stage stage=renderer phase=begin
 renderer_ready width=1280 height=720
 playback_stage stage=renderer phase=end
-playback_stage stage=audio phase=begin
-audio_worker phase=started port=...
-audio_ready enabled=1
-playback_stage stage=audio phase=end
 playback_stage stage=decoder phase=begin
 decoder_stage stage=decoder_module phase=begin
 decoder_stage stage=decoder_module phase=end module=0 ...
@@ -76,6 +72,10 @@ decoder_stage stage=decoder_compute_query phase=begin
 decoder_hardware backend=sceVideodec2 profile=100 level=42 ...
 decoder_ready backend=sceVideodec2 mode=automatic
 playback_stage stage=decoder phase=end
+playback_stage stage=audio phase=begin
+audio_worker phase=started port=...
+audio_ready enabled=1
+playback_stage stage=audio phase=end
 session_ready attempt=1
 playback_stage stage=session phase=end
 playback_stage stage=start phase=end
@@ -86,7 +86,11 @@ What the stops mean:
 
 - Log ends at `decoder_stage stage=<name> phase=begin` → the next boot logs
   `playback_crash_recovered stage=<name>`, and that is the exact firmware call
-  to investigate. Send the last ten lines.
+  to investigate. Send the last ten lines. `stage=decoder_first_decode` means
+  creation returned but the first worker decode died, which is the same
+  conclusion with a different call to look at.
+- `playback_crash_stale stage=... build=... current=...` → the previous death
+  was a different build; it is reported and ignored, not escalated.
 - `playback_init_failed stage=... reason=...` → a C++ failure the app caught;
   the screen returns to the catalog with the stage in the message.
 - `decoder_fallback backend=software reason=...` → the hardware path refused to
