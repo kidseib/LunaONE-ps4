@@ -132,7 +132,9 @@ int main()
     assert(AmazonMarkets().size() == 14);
 
     // A US sign-in: codepair and registration on api.amazon.com, the activation
-    // page on www.amazon.com, and cookies for .amazon.com.
+    // page on www.amazon.com, and cookies for .amazon.com. Approval is queued
+    // before the first poll, which happens one second after the code pair.
+    replies = {Success()};
     auto registration = AmazonAuth::SignInWithCode("com",
         [](const DeviceCodeChallenge& challenge) {
             assert(challenge.user_code == "ABCDE");
