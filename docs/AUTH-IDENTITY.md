@@ -11,8 +11,11 @@ this app.
   code and a 5-character public code.
 - `POST https://api.amazon.<tld>/auth/register` with that code pair, followed by
   the real `www.amazon.<tld>/code` approval page in a browser or phone.
-- A mobile Safari user agent on those calls; the same profile is used for token
-  refresh and deregistration.
+- A mobile Safari user agent, `app_name=Audible`, `app_version=3.56.2`,
+  `software_version`, the `amzn_audible_ios` sign-in page parameters and an
+  Audible device model on the requests that carry them; the same profile is
+  used for token refresh and deregistration. This is more than a device-type
+  label: the HTTP surface presents as another publisher's iOS app.
 
 `A2CZJZGLK2JJVM` is the device type of the **Audible for iPhone** client, and
 the hardware activation page consequently shows "Audible for iPhone" and
@@ -24,8 +27,14 @@ Alpha 11 did not add or broaden it.
 **No, not in the supported sense.** There is no public Luna or Amazon API that
 issues a third-party PS4 client its own device type or OAuth client. The flow is
 Amazon's undocumented device authorization endpoint, and the app presents
-itself as a different publisher's iOS client. That is client impersonation,
-even though the account holder approves the device on Amazon's own page.
+itself as a different publisher's iOS client, including its app name, version
+and sign-in page identity. That is client impersonation, even though the
+account holder approves the device on Amazon's own page.
+
+This is a product decision, not a defect Alpha 11 can fix in code: removing the
+identity without an authorization method issued to LunaONE would leave no
+working sign-in at all. The release notes therefore call the flow unofficial
+and the final report must state that no supported alternative was found.
 
 What is genuine:
 
@@ -62,8 +71,10 @@ or Luna.
   owned by the current user, and the check is repeated and repaired at every
   start (`PreparePs4Storage`). The file itself inherits the process umask; the
   platform offers no keychain or encrypted store to this app.
-- No code, token, cookie or credential is written to the journal; the tests
-  assert that `device_code_*`, self-check and HTTP lines never contain them.
+- No code, token, cookie or credential is written to the journal. The auth
+  tests assert that their own `device_code_*` and related journal lines never
+  contain the test token, cookie or code; the HTTP client and self-check log
+  formats were inspected, not exercised end to end on a console.
 - Logs are written to `/data/lunaone-public/ps4-runtime.log` and mirrored to
   USB for diagnosis; they contain market, host, status, attempt and timing only.
 - This is private-directory storage, not encryption at rest. Treat a copied

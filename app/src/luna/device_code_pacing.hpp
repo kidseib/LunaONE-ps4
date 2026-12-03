@@ -11,10 +11,10 @@ namespace lunanx::luna
 // One tick of the device-code poll wait. The loop counts ticks instead of
 // waiting for a deadline: alpha 10's console journal recorded no
 // /auth/register request for 207 s while Circle cancellation was still seen
-// inside the wait, and the poll delay is capped at 60 s, so no advancing clock
-// can explain it. A steady clock that does not move on the console is the only
-// consistent cause; counting sleeps removes the dependency instead of trusting
-// the platform's clock.
+// inside the wait, and every poll delay is capped at 60 s, so the wait's clock
+// never reached its first deadline (frozen, or advancing at the wrong rate).
+// Counting sleeps removes the dependency; the self-check's "clock steady" and
+// "poll pacing" lines measure the real clock and sleep path on hardware.
 inline constexpr int kPollTickMilliseconds = 100;
 
 // Waits |seconds| in kPollTickMilliseconds ticks, checking cancellation before

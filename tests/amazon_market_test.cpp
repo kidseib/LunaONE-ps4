@@ -198,11 +198,11 @@ int main()
     assert(ClassifyDeviceCodePoll(503, "", false) == Result::Retry);
     assert(ClassifyDeviceCodePoll(403, "Unauthorized", false) == Result::Rejected);
 
-    // The real sign-in orchestration with no time passing: the challenge is
-    // displayed, the first poll is immediate, then a 60 s interval is crossed
-    // as 600 counted ticks and the approved poll returns the registration.
-    // This is the alpha 10 console case: the clock never advances, yet polling
-    // must still start and complete.
+    // The real sign-in orchestration with no clock and no wall time: the
+    // challenge is displayed, the first poll is immediate, then a 60 s interval
+    // is crossed as 600 injected ticks and the approved poll returns the
+    // registration. This is the alpha 10 execution path: its wait's deadline
+    // was never reached, so this path must not consult a clock at all.
     replies = {{401, R"({"response":{"error":{"code":"Unauthorized"}}})", {}}, Success()};
     pair_lifetime = 180;
     pair_interval = 60;

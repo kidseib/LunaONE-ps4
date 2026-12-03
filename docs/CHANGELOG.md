@@ -3,7 +3,7 @@
 Every entry states what was verified and where. A package that has not run on a
 console is not "working"; it is "builds and validates".
 
-## alpha.11 — activation polling starts with the code, and the stall is gone
+## alpha.11 — activation polling starts with the code, independent of the console clock
 
 Package `LunaONE-PS4-alpha.11.pkg`, built by CI from `ps4-port`. **Not yet run on
 a console:** Alpha 10 installed and launched on firmware 14.020.001, but its
@@ -11,15 +11,16 @@ activation screen stalled.
 
 ### Fixed
 
-- **The poll never started, and the clock was why.** Alpha 10 waited for a
-  `std::chrono::steady_clock` deadline before its first `/auth/register`
-  request. The console journal shows zero polls and no HTTP request between
-  `device_code_received` at 02:17:47 and `device_code_cancelled` at 02:21:14,
-  while Circle was still detected inside that wait. Every poll delay is capped
-  at 60 s, so a clock that advanced would have produced a request; a steady
-  clock that does not move is the only explanation left. The wait is now
-  counted in 100 ms sleeps (`device_code_pacing.hpp`), checks cancellation each
-  tick, and never reads a clock.
+- **The poll never started because its clock never reached the first
+  deadline.** Alpha 10 waited for a `std::chrono::steady_clock` deadline before
+  its first `/auth/register` request. The console journal shows zero polls and
+  no HTTP request between `device_code_received` at 02:17:47 and
+  `device_code_cancelled` at 02:21:14, while Circle was still detected inside
+  that wait. Every poll delay is capped at 60 s, so a clock that advanced
+  normally would have produced a request; the clock was frozen or advancing at
+  the wrong rate. The wait is now counted in 100 ms sleeps
+  (`device_code_pacing.hpp`), checks cancellation each tick, and never reads a
+  clock.
 - **The first poll is immediate.** The code on screen and the first registration
   request now happen together, then each Amazon interval; approval can no longer
   sit unseen behind a delay.
@@ -28,21 +29,29 @@ activation screen stalled.
   backoff no longer looks like the Alpha 10 freeze.
 - **Cancellation and expiry are explicit.** Circle wins before a request, an
   expired code is not polled again, and transport failures are journalled
-  (`device_code_poll_error`) instead of disappearing.
+  (`device_code_poll_error`) instead of disappearing. The poll request now
+  times out in 5 s connect / 10 s total (was 10/20), so a dead connection
+  cannot freeze the code screen for 20 s before the heartbeat resumes.
 - **Every self-check verdict has its own event name** (`selfcheck_<label>`),
   ending the bare `event=selfcheck` lines. Two probes were added:
-  `clock steady` (`steady_ms` vs `wall_s`) and `poll pacing` (10 ticks per
-  second). A frozen clock now shows up in the self-check instead of being
-  inferred from a stalled sign-in.
+  `clock steady` (`steady_ms` vs `wall_s`) and `poll pacing` (the real 100 ms
+  sleep path, one second of wall time and the per-second callback). A frozen or
+  wrong-rate clock, and a broken sleep, now show up in the self-check instead of
+  being inferred from a stalled sign-in.
 
 ### Verified here
 
-- Host tests: 22/22, including a frozen-clock orchestration test that displays
-  the challenge, polls immediately, crosses a 60 s interval as 600 injected
-  ticks, and returns the approved registration, plus pacing tests for tick
-  counts, cancellation and the once-a-second countdown.
+- Host tests: 22/22, including a no-clock sign-in orchestration test that
+  displays the challenge, polls immediately, crosses a 60 s interval as 600
+  injected ticks, and returns the approved registration, plus pacing tests for
+  tick counts, cancellation and the once-a-second countdown. This exercises
+  `AmazonAuth::SignInWithCode`, the function the PS4 sign-in screen calls; the
+  screen, controller predicate, save and catalog load are not host-testable and
+  remain part of the console checklist.
 - No authentication, catalog or gameplay success is claimed from these mocked
-  tests. `docs/ALPHA11-CONSOLE-CHECKLIST.md` is the hardware procedure.
+  tests, and the timing probes are the only proof of the console clock and
+  sleep until hardware runs. `docs/ALPHA11-CONSOLE-CHECKLIST.md` is the
+  hardware procedure.
 - Amazon device identity audit: the inherited flow presents an Audible iOS
   device type and is not an officially supported Luna client; it does not
   bypass Amazon's approval, but it is unofficial and may be prohibited. See

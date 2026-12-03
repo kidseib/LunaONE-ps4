@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The activation wait must not consult a clock. Alpha 10's console journal
 // showed no registration request for 207 s with cancellation still observed
-// inside the wait: a steady clock that never advanced. These checks drive the
-// real wait with an injected sleeper, so no wall time passes and a clock-based
-// implementation cannot satisfy them.
+// inside the wait: its deadline was never reached by a frozen or wrong-rate
+// clock. These checks drive the real wait with an injected sleeper, so no wall
+// time passes, and a clock-based implementation cannot satisfy them.
 #include "luna/device_code_pacing.hpp"
 
 #include <cassert>

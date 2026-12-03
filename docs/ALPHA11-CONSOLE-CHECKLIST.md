@@ -13,11 +13,16 @@ Press **Square** on the first screen, let it finish, and press **Circle**.
 - `boot_env` must say `build=alpha.11`.
 - Every verdict is now its own journal event (`event=selfcheck_auth_markets`,
   `event=selfcheck_clock_steady`, ...), never a bare `event=selfcheck`.
-- Two new probes:
+- Two new probes, both from one real one-second sleep through
+  `WaitForPollTicks`:
   - `selfcheck_clock_steady` - `steady_ms=~1000 wall_s=1 expected_ms=1000`.
     If it fails with `steady_ms=0` while `wall_s=1`, the console's steady clock
-    is frozen; that is the Alpha 10 cause, now measured instead of assumed.
-  - `selfcheck_poll_pacing` - `ticks=10 tick_ms=100`.
+    is frozen; if `steady_ms` is far from 1000 for `wall_s=1`, it runs at the
+    wrong rate. Either explains Alpha 10's missed deadline.
+  - `selfcheck_poll_pacing` - `seconds_seen=1 wall_s=1 tick_ms=100`. This uses
+    the real sleeper, not the injected test sleeper; if `wall_s=0` the sleep is
+    a no-op, and Alpha 11 must not be trusted even though it no longer reads a
+    clock.
 - Send the full self-check block, including the one line that still fails and
   its event name.
 
@@ -37,8 +42,9 @@ event=device_code_wait attempt=1 delay_s=3 remaining_s=600
 
 Then a new `device_code_poll_start` every few seconds (Amazon's interval is 3 s
 in the US) until approval. The screen must count up
-`Checking approval - N s elapsed, attempt K` and count the minutes down; it must
-keep moving during the wait, not only when a request finishes.
+`Checking approval - N s elapsed, attempt K` and count the minutes down during
+the wait. While a request is in flight it can pause for up to the poll timeout
+(5 s connect / 10 s total, then a retry); a pause longer than that is a bug.
 
 ## 3. Approval and catalog
 

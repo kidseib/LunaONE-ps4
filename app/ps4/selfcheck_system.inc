@@ -53,6 +53,7 @@
 #include <cstring>
 #include <ctime>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -82,6 +83,10 @@ struct Report
 {
     SelfCheckResult result;
     const std::function<void(const std::string&)>* on_line = nullptr;
+    // Verdict labels are not unique (two libcurl probes share a name), so a
+    // repeated slug gets a numeric suffix instead of merging two checks under
+    // one journal event.
+    std::set<std::string> events;
 
     // "ok   auth default market: ..." becomes selfcheck_auth_default_market,
     // so a hardware log names the check instead of repeating event=selfcheck
@@ -101,6 +106,8 @@ struct Report
         const auto colon = label.find(':');
         if (colon != std::string::npos)
             label.resize(colon);
+        if (label.empty())
+            label = "unnamed";
         std::string slug = "selfcheck";
         for (unsigned char character : label)
         {
@@ -124,7 +131,18 @@ struct Report
             (*on_line)(line);
         // The journal is the only artefact when the screen cannot be read, so
         // each verdict is also a log line under its own event name.
-        LogRuntimeEvent("ps4", EventSlug(result.lines.back()), result.lines.back());
+        std::string event = EventSlug(result.lines.back());
+        if (!events.insert(event).second)
+        {
+            int suffix = 2;
+            std::string candidate;
+            do
+            {
+                candidate = event + "_" + std::to_string(suffix++);
+            } while (!events.insert(candidate).second);
+            event = candidate;
+        }
+        LogRuntimeEvent("ps4", event, result.lines.back());
     }
 
     void Ok(const std::string& label, const std::string& detail = {})
@@ -557,26 +575,29 @@ void CheckStorage(Report& report)
 }
 
 // Alpha 10's poll loop never issued a registration request although Circle
-// cancellation was observed inside the wait, which is the signature of a
-// steady clock that does not advance on the console. This measures the clock
-// the loop used to trust, and the tick-based wait that replaced it, so the next
-// hardware log proves which is true.
+// cancellation was observed inside the wait: the wait's clock never reached its
+// first deadline, frozen or advancing at the wrong rate. This runs the real
+// 100 ms sleep path for one second and reports both the steady clock and wall
+// time, so the next hardware log distinguishes a clock fault from a broken
+// sleep without guessing.
 void CheckClock(Report& report)
 {
     using Steady = std::chrono::steady_clock;
-    const auto started = Steady::now();
+    const auto steady_started = Steady::now();
     const std::time_t wall_started = std::time(nullptr);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    int seconds_seen = 0;
+    const bool cancelled = lunanx::luna::WaitForPollTicks(
+        1, [] { return false; }, {},
+        [&](int elapsed) { seconds_seen = elapsed; });
     const auto steady_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        Steady::now() - started).count();
+        Steady::now() - steady_started).count();
     const auto wall_s = std::time(nullptr) - wall_started;
-    report.Add(steady_ms >= 500 && steady_ms <= 2000, "clock steady",
+    const bool wall_plausible = wall_s >= 1 && wall_s <= 3;
+    report.Add(steady_ms >= 500 && steady_ms <= 2000 && wall_plausible, "clock steady",
                "steady_ms=" + std::to_string(steady_ms) +
                    " wall_s=" + std::to_string(wall_s) + " expected_ms=1000");
-    int ticks = 0;
-    const bool cancelled = lunanx::luna::WaitForPollTicks(
-        1, [] { return false; }, [&](int) { ++ticks; });
-    report.Add(!cancelled && ticks == 10, "poll pacing",
-               "ticks=" + std::to_string(ticks) +
+    report.Add(!cancelled && seconds_seen == 1 && wall_plausible, "poll pacing",
+               "seconds_seen=" + std::to_string(seconds_seen) +
+                   " wall_s=" + std::to_string(wall_s) +
                    " tick_ms=" + std::to_string(lunanx::luna::kPollTickMilliseconds));
 }

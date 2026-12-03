@@ -25,8 +25,6 @@ LUNANX_SOURCE_ORIGIN(u2d8a9aecfc8f3c8f9e7a, "2d8a9aecfc8f3c8f9e7a")
 #include <sys/stat.h>
 
 #include <algorithm>
-#include <chrono>
-#include <thread>
 #include <cmath>
 #include <cctype>
 #include <cstdio>
@@ -397,6 +395,20 @@ DeviceRegistration AmazonAuth::SignInWithCode(
     LogRuntimeEvent("auth", "device_code_loop",
                     "market=" + market.code + " lifetime_s=" + std::to_string(lifetime) +
                         " interval_s=" + std::to_string(interval) + " first=immediate");
+    // One owner for the wait, its journal line and its once-a-second screen
+    // update; the normal and transport-error paths must behave identically.
+    const auto wait_between_polls = [&](int attempt, int wait, int remaining) {
+        LogRuntimeEvent("auth", "device_code_wait",
+                        "attempt=" + std::to_string(attempt) +
+                            " delay_s=" + std::to_string(wait) +
+                            " remaining_s=" + std::to_string(remaining));
+        if (WaitForPollTicks(wait, is_cancelled, sleep_ms,
+                             [&](int elapsed) {
+                                 if (on_progress)
+                                     on_progress(attempt, std::max(0, remaining - elapsed));
+                             }))
+            check_cancelled();
+    };
     int delay = interval;
     int attempt = 0;
     int remaining = lifetime;
@@ -418,7 +430,10 @@ DeviceRegistration AmazonAuth::SignInWithCode(
         HttpResponse poll;
         try
         {
-            poll = http.Request("POST", base + "/auth/register", kMobileUserAgent, headers, payload, 10, 20);
+            // A poll must not freeze the code screen for the old 20 s: a dead
+            // connection is retried with the backoff below, and the shorter
+            // deadline returns control to the cancellation and heartbeat path.
+            poll = http.Request("POST", base + "/auth/register", kMobileUserAgent, headers, payload, 5, 10);
         }
         catch (const std::exception& request_error)
         {
@@ -431,16 +446,7 @@ DeviceRegistration AmazonAuth::SignInWithCode(
             if (remaining <= 0)
                 break;
             const int wait = std::min(delay, remaining);
-            LogRuntimeEvent("auth", "device_code_wait",
-                            "attempt=" + std::to_string(attempt) +
-                                " delay_s=" + std::to_string(wait) +
-                                " remaining_s=" + std::to_string(remaining));
-            if (WaitForPollTicks(wait, is_cancelled, sleep_ms,
-                                 [&](int elapsed) {
-                                     if (on_progress)
-                                         on_progress(attempt, std::max(0, remaining - elapsed));
-                                 }))
-                check_cancelled();
+            wait_between_polls(attempt, wait, remaining);
             remaining -= wait;
             delay = std::min(delay * 2, 60);
             continue;
@@ -475,16 +481,7 @@ DeviceRegistration AmazonAuth::SignInWithCode(
         if (remaining <= 0)
             break;
         const int wait = std::min(delay, remaining);
-        LogRuntimeEvent("auth", "device_code_wait",
-                        "attempt=" + std::to_string(attempt) +
-                            " delay_s=" + std::to_string(wait) +
-                            " remaining_s=" + std::to_string(remaining));
-        if (WaitForPollTicks(wait, is_cancelled, sleep_ms,
-                             [&](int elapsed) {
-                                 if (on_progress)
-                                     on_progress(attempt, std::max(0, remaining - elapsed));
-                             }))
-            check_cancelled();
+        wait_between_polls(attempt, wait, remaining);
         remaining -= wait;
     }
     LogRuntimeEvent("auth", "device_code_expired",
