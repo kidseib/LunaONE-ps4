@@ -7,6 +7,8 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <time.h>
 
 struct Result {
     struct addrinfo info;
@@ -113,4 +115,47 @@ int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attr,
     if (made)
         pthread_attr_destroy(&custom);
     return result;
+}
+
+/*
+ * Alpha 11 hardware evidence: a native HTTPS request whose journal timestamps
+ * span 75.0 s reported elapsed_ms=11, and a 207 s device-code wait never reached
+ * a 60 s std::chrono::steady_clock deadline. Both are CLOCK_MONOTONIC: it does
+ * not advance with real time on this firmware (a failed clock_gettime leaves the
+ * caller's timespec untouched, which is why the values are small but not zero).
+ *
+ * Every deadline that still names std::chrono::steady_clock - region latency,
+ * UI animation, third-party code - reaches the kernel through this symbol, so it
+ * is repaired once here instead of at every call site. CLOCK_REALTIME is the
+ * clock the journal's own timestamps prove, and the result is clamped so a step
+ * backwards cannot make a timeout wait forever. A forward step can only make a
+ * deadline expire earlier.
+ *
+ * LunaONE's own streaming and HTTP deadlines use core/platform_clock.hpp, which
+ * applies the same rule explicitly; this wrapper is the safety net for the rest.
+ * Linked with --wrap=clock_gettime (cmake/PS4-openorbis.cmake).
+ */
+extern int __real_clock_gettime(clockid_t clock_id, struct timespec *value);
+
+int __wrap_clock_gettime(clockid_t clock_id, struct timespec *value)
+{
+    if (clock_id != CLOCK_MONOTONIC)
+        return __real_clock_gettime(clock_id, value);
+
+    struct timespec wall;
+    if (__real_clock_gettime(CLOCK_REALTIME, &wall) != 0)
+        return -1;
+
+    long long now = (long long)wall.tv_sec * 1000000000LL + wall.tv_nsec;
+    static long long last = 0;
+    long long previous;
+    do {
+        previous = last;
+        if (now < previous) now = previous;
+    } while (!__atomic_compare_exchange_n(&last, &previous, now, 0,
+                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+
+    value->tv_sec = (time_t)(now / 1000000000LL);
+    value->tv_nsec = (long)(now % 1000000000LL);
+    return 0;
 }

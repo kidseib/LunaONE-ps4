@@ -71,9 +71,11 @@ set(_ps4_flags "-fPIC -nostdlibinc -D_GNU_SOURCE -D__ORBIS__ -DLUNAONE_PS4_VIDEO
 set(CMAKE_C_FLAGS_INIT "${_ps4_flags} -fshort-wchar -isystem \"${OO_PS4_TOOLCHAIN}/include\"")
 set(CMAKE_CXX_FLAGS_INIT "${_ps4_flags} -nostdinc++ -isystem \"${OO_PS4_TOOLCHAIN}/include/c++/v1\" -isystem \"${OO_PS4_TOOLCHAIN}/include\"")
 # --wrap=pthread_create routes every default-attribute thread through the 1 MB
-# stack wrapper in app/ps4/dns.c (PSBox's PS4 finding). CMake runs ld.lld
-# directly, so the option is spelled for the linker, not for a compiler driver.
-set(_ps4_link "<CMAKE_LINKER> -m elf_x86_64 -pie --script \"${OO_PS4_TOOLCHAIN}/link.x\" -L\"${OO_PS4_TOOLCHAIN}/lib\" --wrap=pthread_create <LINK_FLAGS> <OBJECTS> -o <TARGET>")
+# stack wrapper in app/ps4/dns.c (PSBox's PS4 finding). --wrap=clock_gettime
+# routes the console's non-advancing CLOCK_MONOTONIC through the real-time based
+# wrapper in the same file (alpha 12). CMake runs ld.lld directly, so the options
+# are spelled for the linker, not for a compiler driver.
+set(_ps4_link "<CMAKE_LINKER> -m elf_x86_64 -pie --script \"${OO_PS4_TOOLCHAIN}/link.x\" -L\"${OO_PS4_TOOLCHAIN}/lib\" --wrap=pthread_create --wrap=clock_gettime <LINK_FLAGS> <OBJECTS> -o <TARGET>")
 set(CMAKE_C_LINK_EXECUTABLE "${_ps4_link} --start-group <LINK_LIBRARIES> -lc -lkernel -lSceNet -lSceVideodec2 --end-group \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
 set(CMAKE_CXX_LINK_EXECUTABLE "${_ps4_link} --start-group <LINK_LIBRARIES> -lc++ -lc++abi -lc -lkernel -lSceNet -lSceVideodec2 --end-group \"${OO_PS4_TOOLCHAIN}/lib/crt1.o\"")
 

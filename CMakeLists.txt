@@ -143,6 +143,7 @@ add_library(lunaone_core STATIC
     ${lunaone_http}
     app/src/core/i18n.cpp
     app/src/core/runtime_journal.cpp
+    app/src/core/playback_stage.cpp
     app/src/core/ascii_text.cpp
     app/src/core/log_mirror.cpp
     app/src/core/text_wrap.cpp
@@ -254,7 +255,7 @@ endif()
 if(LUNAONE_PS4)
     # One source of truth for the build label: it reaches the app through
     # LUNAONE_PS4_BUILD and package.sh through lunaone-version.txt.
-    set(LUNAONE_PS4_VERSION "alpha.11" CACHE STRING "LunaONE PS4 build label")
+    set(LUNAONE_PS4_VERSION "alpha.12" CACHE STRING "LunaONE PS4 build label")
     file(WRITE "${CMAKE_BINARY_DIR}/lunaone-version.txt" "${LUNAONE_PS4_VERSION}\n")
 
     find_path(LUNAONE_PS4_FFMPEG_INCLUDE libavcodec/avcodec.h REQUIRED)
