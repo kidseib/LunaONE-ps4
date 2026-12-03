@@ -23,6 +23,10 @@ picker must reopen on `United States (amazon.com)` with
 `market_selected market=com saved=1`. Press **Circle** to leave the picker.
 Do not start section 2 until the picker shows the United States.
 
+Now run the self-check: press **Square** on the first screen, let it finish, and
+press **Circle** to return. It needs no account; its lines are in the journal
+and in the table below.
+
 | Line | Expected |
 | --- | --- |
 | `boot_env` | `build=alpha.10 firmware=14.020.001` |
@@ -35,8 +39,10 @@ Do not start section 2 until the picker shows the United States.
 
 From the first screen press **Cross**. The picker opens on the stored
 preference, which section 1 left on United States; if it shows any other
-country, move to `United States (amazon.com)` before pressing **Cross**. The
-activation screen must show
+country, move to `United States (amazon.com)` before pressing **Cross**. If
+Cross opens a saved account instead of the picker, this console already signed
+in: use section 3 to change its country, or press **Circle** and read section 2
+as the account's own country. The activation screen must show
 `https://www.amazon.com/code`, a five-character code and `expires in 10 min`.
 Open that address, approve the code, and watch the screen change on each poll.
 
