@@ -20,8 +20,9 @@ account, a writable directory or a network.
 | Boot | `LunaONE alpha.9` menu | `boot_env` with `build=alpha.9 firmware=14.020.001` | app did not start; note firmware and whether the title icon appears |
 | Network | sign-in screen | `net_init`, `netctl_init`, `tls_init`, `https_init` with `code=0` | `tls_init`/`https_init` non-zero = Mbed TLS/HTTPS init failed (report the code) |
 | Sign-in start | `Cross: sign in to Amazon` | `device_signin_selected`, `device_code_received`, `device_signin_saved`, `account_signin_start`, `account_signin_ok` | the activation code screen means the device-code request worked; a failure before it is the auth transport |
-| Sign-in wait | activation code on screen | nothing per poll (open item); the same screen after `expires_in` (1 h) means the code expired | the code screen disappearing without `device_signin_saved` is a refused registration |
-| Catalog | game list | `catalog_received games=N` | `games=0` = account has no entitlement, not a network fault |
+| Sign-in wait | activation code on screen | nothing per poll (open item) | Circle cancel, expiry after `expires_in` (1 h) and a refused code all leave this screen; the next row says how they appear |
+| Sign-in failure | `LunaONE stopped` with the reason | `application_error` with `Connexion annulée.`, `Le code de connexion a expiré. Réessaie.` or the Amazon refusal text | that message is what tells cancel, expiry and refusal apart |
+| Catalog | game list | `catalog_received games=N` (failures: `application_error`) | `games=0` = account has no entitlement, not a network fault |
 | Negotiation | game picture | `quality_profile profile=0 h264=... transport_cc=...` and `video_codec payload=98 profile_level_id=... fallback_offered=...` | the second line names the profile-level-id the answer really carries |
 | Playback start | game picture | `playback_start height=720 fps=30` | with `Low` this is 720p30, i.e. level 3.1 (`...1f`) |
 | Decoder choice | picture, no freeze | `decoder_selected backend=sceVideodec2` and `decoder_ready backend=sceVideodec2` | `backend=software` means the hardware path was not used |
@@ -41,10 +42,14 @@ rendered pictures; there is no per-presented-frame counter.
   continues, but report the reason: `decode_errors=3`, `reset_loop resets=3`,
   `no_output after 90 units` or `frame_format=N`.
 - `decoder_switch_failed` - no backend at all; playback keeps its last picture.
-- `session_error <reason>` (Luna layer) or `playback_failed <reason>` (driver) -
-  the session ended; the text is the reason.
-- `stream_reconnect attempt=N delay_ms=...` - at most five attempts with
-  1/2/4/8 s delays; a sixth failure is final.
+- `application_error <reason>` - anything that ends the app before or around a
+  session: sign-in, cancellation, code expiry, refusal, catalog. The reason text
+  is the message shown on the `LunaONE stopped` screen.
+- `playback_failed <reason>` - the stream driver itself threw (`Play()`); the
+  screen is `Luna stream ended`.
+- `session_error <reason>` (Luna layer) - a session attempt ended; it is followed
+  by `stream_reconnect attempt=N delay_ms=...` (five attempts, 1/2/4/8 s delays,
+  a sixth failure is final).
 - `PS4 audio output stopped` - the picture stops on purpose; report the line.
 
 ## Collecting diagnostics
@@ -64,6 +69,6 @@ rendered pictures; there is no per-presented-frame counter.
   fallback are host-tested only. A console run is what verifies them.
 - The shipped quality profile is still `Low` (720p30); 1080p, 1440p and 2160p
   settings are clamped to 1080, and 1440p/2160p would fall back anyway.
-- Activation is not logged per poll yet: a stuck sign-in is visible only as the
-  activation screen staying up until the code expires. An `auth`
-  `device_code_poll` line is an open item, not a promised diagnostic.
+- Activation is not logged per poll yet: a stuck sign-in is visible only when the
+  code expires or the flow is cancelled, both as an `application_error` whose
+  message names the case. An `auth` `device_code_poll` line is an open item.
