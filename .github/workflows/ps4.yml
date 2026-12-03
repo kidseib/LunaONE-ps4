@@ -137,18 +137,25 @@ jobs:
             on every tick and never reads a clock.
           - **The first poll is immediate.** The code and the first registration
             request now happen together; later polls follow Amazon's interval.
+            A `slow_down` reply is a retry with a longer delay, not a refusal,
+            so a server that wants the first poll later does not abort sign-in.
           - **The screen proves it is alive.** Elapsed seconds and the attempt
             number update every second during a wait, with the minutes left
             counting down, so a long backoff cannot look like Alpha 10's freeze.
-          - **Cancellation and expiry are exact.** Circle wins before a request,
-            an expired code is not polled again, and transport errors are
-            journalled as `device_code_poll_error`. The poll itself now times
-            out in 5 s connect / 10 s total instead of 10/20, so a dead
-            connection returns to the heartbeat and cancel path sooner.
-          - **The journal follows the loop.** `device_code_loop`,
-            `device_code_poll_start`, `device_code_wait`, the classified
-            `device_code_poll` with `remaining_s`, and expiry/cancellation each
-            have a line. Codes, tokens and cookies are never logged.
+          - **Cancellation and expiry are bounded.** Circle wins before a
+            request and no new poll starts once the code's lifetime is used
+            up; both tick waits and wall time spent inside a request reduce it,
+            so a slow request cannot overrun expiry. Transport errors are
+            journalled as `device_code_poll_error` with `error=transport`. The
+            poll times out in 5 s connect / 10 s total instead of 10/20, so a
+            dead connection returns to the heartbeat and cancel path sooner.
+          - **The journal follows the loop, with fields on PS4.**
+            `device_code_loop`, `device_code_poll_start`, `device_code_wait`,
+            the classified `device_code_poll` with `remaining_s`, and
+            expiry/cancellation each have a line. The PS4 journal now persists
+            detail for the `auth` category through one shared policy; before
+            this, every auth line would have been a bare event name. Codes,
+            tokens, cookies and server text are never logged.
           - **Self-check lines are identifiable.** Each verdict now has its own
             event name (`selfcheck_<label>`, with a numeric suffix for repeated
             labels) instead of a bare `event=selfcheck`, and two probes share
