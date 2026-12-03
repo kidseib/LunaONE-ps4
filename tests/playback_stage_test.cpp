@@ -114,6 +114,20 @@ int main()
     assert(lunanx::PlaybackCrashStage().empty());
     assert(ReadRaw((home / "playback-stage.txt").string()).empty());
 
+    // A session stage may replace another session stage but never a decoder
+    // stage: a retry that began while the first decode was still pending must
+    // not hide the one crash that selects software decoding.
+    lunanx::MarkPlaybackStage("session_sdp");
+    assert(lunanx::MarkPlaybackStageUnlessDecoder("session_provision"));
+    assert(lunanx::PlaybackStageOwner() == "session_provision");
+    lunanx::MarkPlaybackStage("decoder_first_decode");
+    assert(!lunanx::MarkPlaybackStageUnlessDecoder("session_sdp"));
+    assert(lunanx::PlaybackStageOwner() == "decoder_first_decode");
+    lunanx::ClearPlaybackStageIf("session_sdp");
+    assert(lunanx::PlaybackStageOwner() == "decoder_first_decode");
+    lunanx::ClearPlaybackStage();
+    assert(lunanx::PlaybackStageOwner().empty());
+
     std::filesystem::remove_all(home);
     std::printf("playback_stage: crash marker, counting, staleness and recovery verified\n");
     return 0;

@@ -39,6 +39,17 @@ bool MarkPlaybackStageIfIdle(const std::string& stage);
 // own.
 void ClearPlaybackStageIf(const std::string& stage);
 
+// Writes the marker unless a decoder stage owns it, and reports whether it did.
+// Decoder initialization is the one step whose crash selects software decoding;
+// a session retry that began while the first decode was still pending must not
+// take its marker away, or that crash would be blamed on the retry and the
+// fallback would never be selected.
+bool MarkPlaybackStageUnlessDecoder(const std::string& stage);
+
+// The stage the marker currently names, or empty when nothing is marked. For
+// the journal, which names the owner when a step could not take the marker.
+std::string PlaybackStageOwner();
+
 struct PlaybackRecovery
 {
     // Empty when the previous run cleared its marker (or never wrote one).

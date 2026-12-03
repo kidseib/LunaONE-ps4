@@ -108,6 +108,20 @@ void RemoveFile(const std::string& path)
     std::remove(path.c_str());
 }
 
+// Unlocked variant: every writer below already holds g_stage_mutex. Opened with
+// truncation and closed explicitly: a marker still inside a stream buffer when
+// the process dies is the one line this mechanism cannot afford to lose.
+bool WriteStageFile(const std::string& stage)
+{
+    std::ofstream stream(StagePath(), std::ios::binary | std::ios::trunc);
+    if (!stream.is_open())
+        return false;
+    stream << "stage=" << NormalizeStage(stage) << "\nbuild=" << g_build << "\n";
+    stream.flush();
+    stream.close();
+    return true;
+}
+
 // Unlocked variants: ConsumePlaybackCrash already holds g_stage_mutex.
 std::string ReadCrashStageUnlocked()
 {
@@ -133,15 +147,7 @@ void MarkPlaybackStage(const std::string& stage)
     try
     {
         std::lock_guard lock(g_stage_mutex);
-        // Opened with truncation and closed explicitly: a marker that is still
-        // in a stream buffer when the process dies is the one line this
-        // mechanism cannot afford to lose.
-        std::ofstream stream(StagePath(), std::ios::binary | std::ios::trunc);
-        if (!stream.is_open())
-            return;
-        stream << "stage=" << NormalizeStage(stage) << "\nbuild=" << g_build << "\n";
-        stream.flush();
-        stream.close();
+        WriteStageFile(stage);
     }
     catch (...)
     {
@@ -167,17 +173,40 @@ bool MarkPlaybackStageIfIdle(const std::string& stage)
         std::lock_guard lock(g_stage_mutex);
         if (!ReadStageFile(StagePath()).empty())
             return false;
-        std::ofstream stream(StagePath(), std::ios::binary | std::ios::trunc);
-        if (!stream.is_open())
-            return false;
-        stream << "stage=" << NormalizeStage(stage) << "\nbuild=" << g_build << "\n";
-        stream.flush();
-        stream.close();
-        return true;
+        return WriteStageFile(stage);
     }
     catch (...)
     {
         return false;
+    }
+}
+
+bool MarkPlaybackStageUnlessDecoder(const std::string& stage)
+{
+    try
+    {
+        std::lock_guard lock(g_stage_mutex);
+        const std::string owner = ReadStageFile(StagePath());
+        if (!owner.empty() && IsDecoderInitStage(owner))
+            return false;
+        return WriteStageFile(stage);
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+std::string PlaybackStageOwner()
+{
+    try
+    {
+        std::lock_guard lock(g_stage_mutex);
+        return ReadStageFile(StagePath());
+    }
+    catch (...)
+    {
+        return {};
     }
 }
 
