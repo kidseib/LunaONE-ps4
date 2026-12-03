@@ -382,10 +382,12 @@ DeviceRegistration AmazonAuth::SignInWithCode(
     // remaining budgets cannot poll past expiry if one of them is unreliable.
     const std::time_t wall_started = std::time(nullptr);
     // Sanitised: the market and the two hosts decide a US/other-country bug, and
-    // neither the public nor the private code belongs in a log.
+    // neither the public nor the private code belongs in a log. The verify host
+    // deliberately has no scheme: the readable journal is checked for "://" so
+    // a token-bearing URL can never hide in it.
     LogRuntimeEvent("auth", "codepair_ready",
                     "market=" + market.code + " api=api.amazon." + market.identity_code +
-                        " verify=https://www.amazon." + market.identity_code +
+                        " verify=www.amazon." + market.identity_code +
                         "/code expires_s=" + std::to_string(lifetime));
     if (on_challenge)
         on_challenge({public_code, "https://www.amazon." + market.identity_code + "/code", lifetime});

@@ -68,6 +68,9 @@ void LogRuntimeEvent(const std::string&, const std::string&, const std::string& 
     assert(detail.find("test-private") == std::string::npos);
     assert(detail.find("test-refresh") == std::string::npos);
     assert(detail.find("test-cookie") == std::string::npos);
+    // The readable journal is rejected if it contains "://". Auth detail is
+    // persisted on PS4, so no scheme may appear here even in a verify host.
+    assert(detail.find("://") == std::string::npos);
 }
 HttpResponse HttpClient::Request(const std::string& method, const std::string& url,
     const std::string&, const std::vector<std::string>&, const std::string& body, long, long) const
@@ -169,10 +172,6 @@ int main()
     assert(registration.refresh_token == "test-refresh");
     assert(polls == 2 && replies.empty());
 
-    Reset(); replies = {Pair(), {-1, "", {}}, {503, "unavailable", {}}, Success()};
-    registration = AmazonAuth::SignInWithCode("fr", Challenge, IsCancelled);
-    assert(polls == 3 && replies.empty());
-
     // A slow_down reply is a retry, not a refusal. The first immediate poll can
     // receive it; the loop must wait and try again instead of aborting.
     Reset(); replies = {Pair(), {400, R"({"response":{"error":{"code":"slow_down"}}})", {}}, Success()};
@@ -180,9 +179,13 @@ int main()
     assert(registration.refresh_token == "test-refresh");
     assert(polls == 2 && replies.empty());
 
+    Reset(); replies = {Pair(), {-1, "", {}}, {503, "unavailable", {}}, Success()};
+    registration = AmazonAuth::SignInWithCode("fr", Challenge, IsCancelled);
+    assert(polls == 3 && replies.empty());
+
     Reset(); cancel_on_registration = true; replies = {Pair(), Success()};
     MustFail([] { AmazonAuth::SignInWithCode("fr", Challenge, IsCancelled); });
     assert(deregisters == 1 && replies.empty());
 
-    std::cout << "Amazon device sign-in: 9 offline scenarios passed\n";
+    std::cout << "Amazon device sign-in: 10 offline scenarios passed\n";
 }

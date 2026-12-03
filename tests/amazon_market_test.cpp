@@ -67,6 +67,8 @@ void LogRuntimeEvent(const std::string& category, const std::string& name, const
     assert(detail.find("test-refresh") == std::string::npos);
     assert(detail.find("test-cookie") == std::string::npos);
     assert(detail.find("ABCDE") == std::string::npos);
+    // Auth detail persists on PS4, and the readable journal rejects URLs.
+    assert(detail.find("://") == std::string::npos);
     (void)category;
     (void)name;
 }
