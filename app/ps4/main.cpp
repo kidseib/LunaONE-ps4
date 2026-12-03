@@ -5,6 +5,7 @@
 #include "core/ascii_text.hpp"
 #include "core/i18n.hpp"
 #include "core/playback_preferences.hpp"
+#include "core/playback_stage.hpp"
 #include "core/runtime_journal.hpp"
 #include "core/text_wrap.hpp"
 #include "luna/amazon_auth.hpp"
@@ -14,6 +15,7 @@
 
 #include "diagnostics.hpp"
 #include "selfcheck.hpp"
+#include "playback_selftest.hpp"
 
 #include <orbis/Net.h>
 #include <orbis/NetCtl.h>
@@ -342,6 +344,17 @@ void ShowSelfCheck(VideoOut& display, Controller& controller, bool exit_after)
         try
         {
             result = RunSelfCheck(progress);
+            // Staged local playback checks - clock, renderer, both decoders and
+            // audio - with no Amazon account involved. They run after the
+            // network probes so a decoder fault cannot hide the rest, and they
+            // feed the same report the screen already pages through.
+            if (auto playback = RunPlaybackSelfTest(display, progress); !playback.lines.empty())
+            {
+                result.passed += playback.passed;
+                result.failed += playback.failed;
+                result.notes += playback.notes;
+                result.lines.insert(result.lines.end(), playback.lines.begin(), playback.lines.end());
+            }
             // The report keeps full lines (the end of a network line carries
             // err=, ip= and errno=); wrapping belongs to the viewer.
             for (const auto& line : result.lines)
@@ -714,7 +727,8 @@ void RunSignIn(VideoOut& display, Controller& controller)
             const auto position = std::to_string(selected + 1) + " / " + std::to_string(games.size());
             Screen(display, {"LunaONE", position, games[selected].title,
                              "Left / Right: select    Cross: play    Circle: back",
-                             settings.audio ? "Triangle: mute game audio" : "Triangle: enable game audio"});
+                             settings.audio ? "Triangle: mute game audio" : "Triangle: enable game audio",
+                             std::string("Square: decoder ") + DecoderModeLabel(settings.decoder)});
             for (;;)
             {
                 const auto buttons = Pressed(controller, previous);
@@ -740,6 +754,31 @@ void RunSignIn(VideoOut& display, Controller& controller)
                         LogRuntimeEvent("ps4", "audio_setting_save_failed");
                         ShowMessage(display, controller, "Couldn't save the audio setting",
                                     "The audio setting was not written to the LunaONE folder.", false);
+                        previous = 0;
+                    }
+                    break;
+                }
+                if (buttons & kX)
+                {
+                    // Diagnostic mode selectable without leaving the console:
+                    // automatic (hardware, software fallback), hardware only,
+                    // software only. Software never calls libSceVideodec2, so a
+                    // console whose hardware path is the fault can still play.
+                    auto changed = settings;
+                    changed.decoder = changed.decoder == lunanx::PlaybackDecoder::Automatic ? lunanx::PlaybackDecoder::Hardware :
+                                      changed.decoder == lunanx::PlaybackDecoder::Hardware ? lunanx::PlaybackDecoder::Software :
+                                                                                            lunanx::PlaybackDecoder::Automatic;
+                    if (lunanx::SavePlaybackPreferences(changed))
+                    {
+                        settings = std::move(changed);
+                        LogRuntimeEvent("ps4", "decoder_setting",
+                            std::string("decoder=") + DecoderModeLabel(settings.decoder));
+                    }
+                    else
+                    {
+                        LogRuntimeEvent("ps4", "decoder_setting_save_failed");
+                        ShowMessage(display, controller, "Couldn't save the decoder setting",
+                                    "The decoder setting was not written to the LunaONE folder.", false);
                         previous = 0;
                     }
                     break;
@@ -795,6 +834,31 @@ int main()
             lunanx::EnableReadableRuntimeLog("/data/lunaone-public", &readable_detail);
         lunanx::InitializeRuntimeJournal(LUNAONE_PS4_BUILD);
         journal_ready = true;
+        lunanx::SetPlaybackBuildIdentity(LUNAONE_PS4_BUILD);
+        // A marker left behind means the previous run died inside playback
+        // without unwinding. Name the step, and if it was decoder
+        // initialization move this install to software decoding: the console
+        // must be playable after the crash that Alpha 11 ended on, without a
+        // menu the tester cannot reach.
+        {
+            const auto recovery = lunanx::ConsumePlaybackCrash();
+            if (!recovery.stage.empty())
+            {
+                LogRuntimeEvent("ps4", "playback_crash_recovered",
+                    "stage=" + recovery.stage + " count=" + std::to_string(recovery.consecutive));
+                if (lunanx::IsDecoderInitStage(recovery.stage))
+                {
+                    auto preferences = lunanx::LoadPlaybackPreferences();
+                    if (preferences.decoder != lunanx::PlaybackDecoder::Software)
+                    {
+                        preferences.decoder = lunanx::PlaybackDecoder::Software;
+                        const bool saved = lunanx::SavePlaybackPreferences(preferences);
+                        LogRuntimeEvent("ps4", "playback_safe_mode", "decoder=software stage=" +
+                            recovery.stage + " saved=" + std::to_string(saved ? 1 : 0));
+                    }
+                }
+            }
+        }
         LogRuntimeEvent("ps4", readable ? "readable_log_ready" : "readable_log_unavailable",
                         readable_detail);
 
