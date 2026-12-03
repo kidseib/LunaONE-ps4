@@ -671,4 +671,22 @@ void AmazonAuth::Erase()
         std::remove((StoragePath() + suffix).c_str());
 }
 
+bool AmazonAuth::EraseAccountData()
+{
+    bool all_removed = true;
+    for (const char* name : {"amazon_device.json", "cookies.txt", "cookies.json", "recent_games.json"})
+    {
+        for (const char* suffix : {"", ".tmp", ".bak"})
+        {
+            const std::string path = AppHomePath() + "/" + name + suffix;
+            std::remove(path.c_str());
+            struct stat info;
+            if (stat(path.c_str(), &info) == 0)
+                all_removed = false;
+        }
+    }
+    LogRuntimeEvent("auth", "local_account_data_erased", all_removed ? "complete" : "partial");
+    return all_removed;
+}
+
 } // namespace lunanx::luna
