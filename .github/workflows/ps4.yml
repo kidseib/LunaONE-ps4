@@ -125,6 +125,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ps4-${{ steps.version.outputs.label }}
+          # Without this the tag is created at the repository's default branch,
+          # so the release page would link a tree that does not contain this
+          # build. alpha.10 and alpha.12 were published that way and are fixed
+          # by retargeting their refs.
+          target_commitish: ${{ github.sha }}
           name: LunaONE PS4 ${{ steps.version.outputs.label }}
           draft: false
           # Every PS4 build so far is an alpha whose console behaviour is
