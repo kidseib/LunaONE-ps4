@@ -114,80 +114,13 @@ jobs:
           mkdir -p build/ci
           printf '%s\n' "$GITHUB_SHA" > "build/ci/dist/build-commit.txt"
           {
-            cat <<'HEADER'
-          Automated build from the `ps4-port` branch with the pinned OpenOrbis
-          toolchain, validated with PkgTool and checksummed below.
-
-          ## Alpha 11: activation polling no longer depends on the console clock
-
-          Alpha 10 installed and launched on firmware 14.020.001 with GoldHEN.
-          Amazon accepted the activation code and the page reported "Device
-          connected", but the console never advanced: the journal had zero
-          `device_code_poll` lines and no HTTP request between
-          `device_code_received` at 02:17:47 and `device_code_cancelled` at
-          02:21:14.
-
-          - **Root cause: the poll's clock never reached its first deadline.**
-            The loop waited for a `std::chrono::steady_clock` deadline before
-            its first `/auth/register` request. Circle was still detected
-            inside that wait, so the loop was running, and every poll delay is
-            capped at 60 s, so a normally advancing clock would have produced a
-            request in under a minute. The clock was frozen or advancing at the
-            wrong rate. The wait now counts 100 ms sleeps, checks cancellation
-            on every tick and never reads a clock.
-          - **The first poll is immediate.** The code and the first registration
-            request now happen together; later polls follow Amazon's interval.
-            A `slow_down` reply is a retry with a longer delay, not a refusal,
-            so a server that wants the first poll later does not abort sign-in.
-          - **The screen proves it is alive.** Elapsed seconds and the attempt
-            number update every second during a wait, with the minutes left
-            counting down, so a long backoff cannot look like Alpha 10's freeze.
-          - **Cancellation and expiry are bounded.** Circle wins before a
-            request and no new poll starts once the code's lifetime is used
-            up; both tick waits and wall time spent inside a request reduce it,
-            so a slow request cannot overrun expiry. Transport errors are
-            journalled as `device_code_poll_error` with `error=transport`. The
-            poll times out in 5 s connect / 10 s total instead of 10/20, so a
-            dead connection returns to the heartbeat and cancel path sooner.
-          - **The journal follows the loop, with fields on PS4.**
-            `device_code_loop`, `device_code_poll_start`, `device_code_wait`,
-            the classified `device_code_poll` with `remaining_s`, and
-            expiry/cancellation each have a line. The PS4 journal now persists
-            detail for the `auth` category through one shared policy; before
-            this, every auth line would have been a bare event name. Codes,
-            tokens, cookies and server text are never logged.
-          - **Self-check lines are identifiable.** Each verdict now has its own
-            event name (`selfcheck_<label>`, with a numeric suffix for repeated
-            labels) instead of a bare `event=selfcheck`, and two probes share
-            one real one-second sleep: `clock steady` compares the steady clock
-            with wall time, and `poll pacing` exercises the actual 100 ms sleep
-            path and reports the wall time and per-second callback. A frozen or
-            wrong-rate clock, or a broken sleep, is measured on the console
-            instead of inferred from a stalled sign-in.
-          - **Device identity audit.** The inherited flow presents the Audible
-            for iPhone device type to Amazon's device-authorization endpoint.
-            Amazon's approval remains mandatory and no credential or access
-            control is bypassed, but this is not an Amazon- or Luna-supported
-            client identity and is documented as unofficial in
-            `docs/AUTH-IDENTITY.md`. Alpha 11 does not add new impersonation.
-
-          **Hardware status:** Alpha 11 has **not yet run on a PS4**; no
-          authentication, catalog or gameplay success is claimed. The frozen
-          clock, immediate polling, approval transition and catalog load still
-          need a console session. `docs/ALPHA11-CONSOLE-CHECKLIST.md` lists the
-          journal lines to send back.
-
-          ### Built from
-
-          HEADER
+            cat docs/release-notes/alpha.12.md
+            printf '\n### Built from\n\n'
             printf 'branch `%s`, commit `%s`\n\n' "$GITHUB_REF_NAME" "$GITHUB_SHA"
             printf '### Checksum\n\n```\n'
             cat "build/ci/dist/LunaONE-PS4-${label}.pkg.sha256"
             printf '```\n'
           } > build/ci/release-body.md
-          # The heredoc sits inside a YAML block, so its lines carry the YAML
-          # indentation; remove it or Markdown renders the notes as code.
-          sed -i 's/^          //' build/ci/release-body.md
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:

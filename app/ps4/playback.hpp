@@ -95,16 +95,39 @@ inline void Play(const lunanx::luna::LunaClient& client, lunanx::luna::Game game
     const auto observe = [](StartupStage stage, const char* phase, const std::string& detail)
     {
         const std::string name = lunanx::stream::StartupStageName(stage);
-        // A throw unwinds through this callback before the outer catch runs, so
-        // a handled initialization failure clears its marker instead of looking
-        // like a crash on the next boot.
-        if (std::strcmp(phase, "end") == 0 || std::strcmp(phase, "failed") == 0 ||
-            std::strcmp(phase, "cleanup") == 0)
-            lunanx::ClearPlaybackStage();
+        std::string extra;
+        if (std::strcmp(phase, "begin") == 0)
+        {
+            // The retry stages must not take the marker away from a decoder
+            // that has not produced a picture yet: that marker is what selects
+            // software decoding after a crash, and a session retry that began
+            // while the first decode was pending used to overwrite it.
+            const bool retry = stage == StartupStage::Session || stage == StartupStage::Start;
+            if (retry)
+            {
+                if (!lunanx::MarkPlaybackStageUnlessDecoder(name))
+                    extra = " owner=" + lunanx::PlaybackStageOwner();
+            }
+            else
+            {
+                lunanx::MarkPlaybackStage(name);
+            }
+        }
+        else if (std::strcmp(phase, "end") == 0)
+        {
+            // Only when the marker still names this step: a nested step, or the
+            // decoder's held first-decode marker, must keep its own.
+            lunanx::ClearPlaybackStageIf(name);
+        }
         else
-            lunanx::MarkPlaybackStage(name);
+        {
+            // failed/cleanup: the exception was handled, so nothing died here
+            // and no marker may survive to look like a crash on the next boot.
+            lunanx::ClearPlaybackStage();
+        }
         lunanx::LogRuntimeEvent("ps4", "playback_stage",
-            "stage=" + name + " phase=" + phase + (detail.empty() ? std::string() : " detail=" + detail));
+            "stage=" + name + " phase=" + phase + extra +
+            (detail.empty() ? std::string() : " detail=" + detail));
     };
 
     std::unique_ptr<Audio> audio;
