@@ -601,6 +601,7 @@ void RunSignIn(VideoOut& display, Controller& controller)
             Screen(display, {"LunaONE", "Requesting an Amazon sign-in code..."});
             std::string activation_code;
             std::string activation_url;
+            int activation_lifetime = 600;
             try
             {
                 registration = AmazonAuth::SignInWithCode(market,
@@ -608,6 +609,7 @@ void RunSignIn(VideoOut& display, Controller& controller)
                     {
                         activation_code = challenge.user_code;
                         activation_url = challenge.verification_url;
+                        activation_lifetime = challenge.expires_in_seconds;
                         const int minutes = std::max(1, (challenge.expires_in_seconds + 59) / 60);
                         LogRuntimeEvent("ps4", "device_code_received",
                                         "market=" + market + " expires_min=" + std::to_string(minutes));
@@ -626,12 +628,16 @@ void RunSignIn(VideoOut& display, Controller& controller)
                     {
                         if (activation_code.empty())
                             return;
+                        // Polling starts as soon as the code appears; show that it
+                        // is alive with elapsed time, attempts and time left, so a
+                        // stall is visible on the console instead of a frozen screen.
                         const int minutes = std::max(0, (seconds_left + 59) / 60);
+                        const int elapsed = std::max(0, activation_lifetime - seconds_left);
                         Screen(display, {"LunaONE", "1. On a phone or PC, open", activation_url,
                                          "2. Enter this code", activation_code,
-                                         "Waiting for approval - " + std::to_string(minutes) +
-                                             " min left, check " + std::to_string(poll_attempt),
-                                         "Circle: cancel"});
+                                         "Checking approval - " + std::to_string(elapsed) +
+                                             " s elapsed, attempt " + std::to_string(poll_attempt),
+                                         std::to_string(minutes) + " min left - Circle: cancel"});
                     });
             }
             catch (const std::exception& error)

@@ -149,9 +149,10 @@ int main()
     MustFail([] { AmazonAuth::SignInWithCode("fr", [](const auto&) { cancelled = true; }, IsCancelled); });
     assert(polls == 0);
 
-    Reset(); replies = {Pair("1")};
+    Reset(); replies = {Pair("1"), {401, R"({"response":{"error":{"code":"Unauthorized"}}})", {}}};
     MustFail([] { AmazonAuth::SignInWithCode("fr", Challenge, IsCancelled); });
-    assert(polls == 0);
+    // The first poll is immediate; the one-second lifetime ends before a second.
+    assert(polls == 1);
 
     Reset(); replies = {Pair(), {401, R"({"response":{"error":{"code":"InvalidCode"}}})", {}}};
     MustFail([] { AmazonAuth::SignInWithCode("fr", Challenge, IsCancelled); });

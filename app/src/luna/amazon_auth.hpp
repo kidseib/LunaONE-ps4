@@ -86,11 +86,14 @@ class AmazonAuth
     // enregistrement automatique. Ne sauvegarde rien : l'appelant vérifie l'annulation.
     // |on_progress| reçoit chaque tentative de polling et le temps restant, pour
     // que l'écran d'activation montre que la console attend toujours.
+    // |sleep_ms| est le sommeil d'un tick d'attente : nul en test, pour exécuter
+    // l'orchestration réelle sans horloge ni attente.
     static DeviceRegistration SignInWithCode(
         const std::string& market_code,
         const std::function<void(const DeviceCodeChallenge&)>& on_challenge,
         const std::function<bool()>& is_cancelled,
-        const std::function<void(int attempt, int seconds_left)>& on_progress = {});
+        const std::function<void(int attempt, int seconds_left)>& on_progress = {},
+        const std::function<void(int milliseconds)>& sleep_ms = {});
     // Prépare l'URL de la vraie page de connexion Amazon (OAuth 2 + PKCE).
     static PendingSignIn BeginSignIn(const std::string& market_code);
     // Extrait le code d'autorisation de l'URL finale (« …/ap/maplanding?…authorization_code=… »).

@@ -5,6 +5,7 @@
 // checks fail if that order ever decides the default again.
 #include "luna/amazon_auth.hpp"
 #include "luna/device_code_policy.hpp"
+#include "luna/device_code_pacing.hpp"
 #include "core/http_client.hpp"
 #include "core/i18n.hpp"
 
@@ -25,12 +26,14 @@ using namespace lunanx;
 std::deque<HttpResponse> replies;
 std::vector<std::string> urls;
 int pair_lifetime = 30;
+int pair_interval = 1;
 int creates = 0, polls = 0, progress = 0;
 
 HttpResponse Pair()
 {
     return {200, "{\"public_code\":\"ABCDE\",\"private_code\":\"test-private\",\"expires_in\":" +
-                 std::to_string(pair_lifetime) + ",\"polling_interval_in_seconds\":1}", {}};
+                 std::to_string(pair_lifetime) + ",\"polling_interval_in_seconds\":" +
+                 std::to_string(pair_interval) + "}", {}};
 }
 HttpResponse Success()
 {
@@ -145,7 +148,8 @@ int main()
         [](int attempt, int seconds_left) {
             ++progress;
             assert(attempt >= 1 && seconds_left >= 0);
-        });
+        },
+        [](int) {});
     assert(registration.market_code == "com");
     assert(registration.refresh_token == "test-refresh");
     assert(registration.cookies.front().domain == ".amazon.com");
@@ -194,9 +198,47 @@ int main()
     assert(ClassifyDeviceCodePoll(503, "", false) == Result::Retry);
     assert(ClassifyDeviceCodePoll(403, "Unauthorized", false) == Result::Rejected);
 
-    // An expired code asks for no registration and ends with the message that
-    // tells the player what to do: a one-second code, no queued reply.
-    replies.clear();
+    // The real sign-in orchestration with no time passing: the challenge is
+    // displayed, the first poll is immediate, then a 60 s interval is crossed
+    // as 600 counted ticks and the approved poll returns the registration.
+    // This is the alpha 10 console case: the clock never advances, yet polling
+    // must still start and complete.
+    replies = {{401, R"({"response":{"error":{"code":"Unauthorized"}}})", {}}, Success()};
+    pair_lifetime = 180;
+    pair_interval = 60;
+    polls = 0;
+    creates = 0;
+    int ticks = 0;
+    bool displayed = false;
+    std::vector<std::pair<int, int>> checks;
+    auto frozen = AmazonAuth::SignInWithCode("com",
+        [&](const DeviceCodeChallenge& challenge) {
+            displayed = true;
+            assert(challenge.user_code == "ABCDE");
+            assert(challenge.verification_url == "https://www.amazon.com/code");
+        },
+        [] { return false; },
+        [&](int attempt, int seconds_left) {
+            assert(displayed);
+            assert(attempt >= 1 && attempt <= 2);
+            assert(seconds_left >= 0);
+            checks.emplace_back(attempt, seconds_left);
+        },
+        [&](int milliseconds) {
+            assert(milliseconds == kPollTickMilliseconds);
+            ++ticks;
+        });
+    assert(frozen.market_code == "com");
+    assert(creates == 1 && polls == 2 && ticks == 600);
+    // One progress line per poll plus the once-a-second countdown during the
+    // wait: the screen keeps moving even while no request is in flight.
+    assert(checks.size() > 2);
+    assert(checks.front().first == 1 && checks.back().first == 2);
+    assert(checks.back().second == 120);
+
+    // An expired code makes its immediate poll (pending), then ends with the
+    // message that tells the player what to do; it does not poll again.
+    replies = {{401, R"({"response":{"error":{"code":"Unauthorized"}}})", {}}};
     pair_lifetime = 1;
     polls = 0;
     bool expired = false;
@@ -210,7 +252,7 @@ int main()
         expired = message.find("expired") != std::string::npos &&
                   message.find("choose it") != std::string::npos;
     }
-    assert(expired && polls == 0);
+    assert(expired && polls == 1);
 
     // Cancelling before the request reaches Amazon says so and asks nothing;
     // the console returns to the country picker instead of stopping.

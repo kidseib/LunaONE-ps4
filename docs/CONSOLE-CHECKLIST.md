@@ -39,7 +39,7 @@ session".
 
 | # | Do | Expected | Where the result is |
 | - | -- | -------- | ------------------- |
-| 0.1 | Press **Square** on the first screen | "Running self-check...", then a summary page | on screen, and `event=selfcheck` lines in the log |
+| 0.1 | Press **Square** on the first screen | "Running self-check...", then a summary page | on screen, and one `selfcheck_<label>` event line per verdict in the log |
 | 0.2 | Read page 1 | It lists only the `FAIL` lines, or "No failures recorded." | photograph this page |
 | 0.3 | Press **Cross** | Next page: the full log, one line per probe | — |
 | 0.4 | Press **Triangle** | Runs again (a second run takes another minute) | — |
@@ -95,7 +95,7 @@ The first lines of the journal must contain:
 ```
 category=app event=start version=alpha.8
 category=ps4 event=readable_log_ready path=/data/lunaone-public/ps4-runtime.log dir=mode=0755 uid=1 ... file=mode=0644 uid=1 ...
-category=ps4 event=selfcheck detail=ok   public log file: path=/data/lunaone-public/ps4-runtime.log file_mode=0644 dir_mode=0755 uid=1 ...
+category=ps4 event=(check name) detail=ok   public log file: path=/data/lunaone-public/ps4-runtime.log file_mode=0644 dir_mode=0755 uid=1 ...
 category=ps4 event=boot_env build=alpha.8 firmware=... ip=... direct_memory=... tls_in=16384 tls_out=4096
 category=ps4 event=curl_env version=... ssl=... ssl_feature=1
 category=ps4 event=heap_report ...

@@ -44,12 +44,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <random>
 #include <string>
 #include <thread>
@@ -81,6 +83,37 @@ struct Report
     SelfCheckResult result;
     const std::function<void(const std::string&)>* on_line = nullptr;
 
+    // "ok   auth default market: ..." becomes selfcheck_auth_default_market,
+    // so a hardware log names the check instead of repeating event=selfcheck
+    // with no way to tell which line it belongs to.
+    static std::string EventSlug(const std::string& line)
+    {
+        std::string label = line;
+        for (const char* prefix : {"ok   ", "FAIL ", "info "})
+        {
+            const std::size_t size = std::strlen(prefix);
+            if (label.compare(0, size, prefix) == 0)
+            {
+                label.erase(0, size);
+                break;
+            }
+        }
+        const auto colon = label.find(':');
+        if (colon != std::string::npos)
+            label.resize(colon);
+        std::string slug = "selfcheck";
+        for (unsigned char character : label)
+        {
+            if (std::isalnum(character))
+                slug.push_back(static_cast<char>(std::tolower(character)));
+            else if (slug.back() != '_')
+                slug.push_back('_');
+        }
+        while (slug.size() > 1 && slug.back() == '_')
+            slug.pop_back();
+        return slug;
+    }
+
     void Emit(std::string line)
     {
         // Full text on purpose: the decisive fields of a network line (err=, ip=,
@@ -90,8 +123,8 @@ struct Report
         if (on_line && *on_line)
             (*on_line)(line);
         // The journal is the only artefact when the screen cannot be read, so
-        // each verdict is also a log line.
-        LogRuntimeEvent("ps4", "selfcheck", line);
+        // each verdict is also a log line under its own event name.
+        LogRuntimeEvent("ps4", EventSlug(result.lines.back()), result.lines.back());
     }
 
     void Ok(const std::string& label, const std::string& detail = {})
@@ -117,6 +150,8 @@ struct Report
         ok ? Ok(label, detail) : Fail(label, detail);
     }
 };
+
+void CheckClock(Report& report);
 
 std::string ErrnoName(int code)
 {
@@ -255,6 +290,7 @@ void CheckProcess(Report& report)
     report.Add(netctl == 0, "netctl ip",
                netctl == 0 ? std::string(info.ip_address, strnlen(info.ip_address, sizeof(info.ip_address)))
                            : KernelText(netctl));
+    CheckClock(report);
 }
 
 void CheckAllocator(Report& report)
@@ -518,4 +554,29 @@ void CheckStorage(Report& report)
         }
         ProbeWrite(report, directory, std::string("usb ") + root, true);
     }
+}
+
+// Alpha 10's poll loop never issued a registration request although Circle
+// cancellation was observed inside the wait, which is the signature of a
+// steady clock that does not advance on the console. This measures the clock
+// the loop used to trust, and the tick-based wait that replaced it, so the next
+// hardware log proves which is true.
+void CheckClock(Report& report)
+{
+    using Steady = std::chrono::steady_clock;
+    const auto started = Steady::now();
+    const std::time_t wall_started = std::time(nullptr);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    const auto steady_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        Steady::now() - started).count();
+    const auto wall_s = std::time(nullptr) - wall_started;
+    report.Add(steady_ms >= 500 && steady_ms <= 2000, "clock steady",
+               "steady_ms=" + std::to_string(steady_ms) +
+                   " wall_s=" + std::to_string(wall_s) + " expected_ms=1000");
+    int ticks = 0;
+    const bool cancelled = lunanx::luna::WaitForPollTicks(
+        1, [] { return false; }, [&](int) { ++ticks; });
+    report.Add(!cancelled && ticks == 10, "poll pacing",
+               "ticks=" + std::to_string(ticks) +
+                   " tick_ms=" + std::to_string(lunanx::luna::kPollTickMilliseconds));
 }

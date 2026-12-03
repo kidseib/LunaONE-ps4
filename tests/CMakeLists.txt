@@ -11,6 +11,7 @@ endfunction()
 
 lunaone_test(amazon_device_sign_in)
 lunaone_test(amazon_market)
+lunaone_test(device_code_pacing)
 lunaone_test(catalog_artwork)
 lunaone_test(decoder_fallback)
 lunaone_test(h264_preset_coverage)

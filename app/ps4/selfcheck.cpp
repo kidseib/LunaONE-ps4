@@ -11,6 +11,7 @@
 // a header included between them would nest its own namespaces there and
 // shadow the global ones the probes use.
 #include "luna/amazon_auth.hpp"
+#include "luna/device_code_pacing.hpp"
 
 #include "selfcheck_system.inc"
 #include "selfcheck_network.inc"
