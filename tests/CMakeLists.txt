@@ -10,6 +10,7 @@ function(lunaone_test name)
 endfunction()
 
 lunaone_test(amazon_device_sign_in)
+lunaone_test(amazon_market)
 lunaone_test(catalog_artwork)
 lunaone_test(decoder_fallback)
 lunaone_test(h264_preset_coverage)
@@ -27,6 +28,7 @@ lunaone_test(runtime_journal)
 lunaone_test(ui_text)
 
 target_link_libraries(amazon_device_sign_in PRIVATE jansson)
+target_link_libraries(amazon_market PRIVATE jansson)
 target_link_libraries(luna_recent_catalog PRIVATE jansson)
 target_link_libraries(recent_games PRIVATE jansson)
 
