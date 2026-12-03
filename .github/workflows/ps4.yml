@@ -131,8 +131,13 @@ jobs:
             amazon.com, and an unknown value no longer falls back to France.
           - **The country is chosen and kept.** The picker opens on the saved
             device's country, then the saved preference, then the United States.
-            The first screen and the saved-account screen both offer a country
-            change, so a wrong choice no longer needs a reinstall.
+            The first screen offers a country change before an account exists,
+            the saved-account screen afterwards, so a wrong choice no longer
+            needs a reinstall. Circle in the picker backs out without saving.
+          - **Backing out is safe.** A saved account's country change no longer
+            erases the working device first: it is replaced only after the new
+            sign-in is approved and saved. Cancellation and expiry say why and
+            return to the picker or the saved account instead of ending the app.
           - **The whole US flow moves, not only the displayed URL.** codepair and
             registration use api.amazon.com, the activation page is
             www.amazon.com/code, cookies are for .amazon.com, and token refresh,

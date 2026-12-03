@@ -17,9 +17,13 @@ launched on firmware 14.020.001 and reproduced the French default.
   device registration. `DefaultAmazonMarket()` is amazon.com, the picker opens
   on the saved device's country, then the saved preference, then the United
   States, and an unknown value no longer falls back to France.
-- **The country is kept and changeable.** The first screen and the saved-account
-  screen offer a country change; the choice is written to the playback settings
-  and reused on the next launch, so a wrong country does not need a reinstall.
+- **The country is kept and changeable.** The first screen offers a country
+  change before an account exists, the saved-account screen offers it after;
+  the choice is written to the playback settings and reused on the next
+  launch, so a wrong country does not need a reinstall. Circle in the picker
+  backs out without saving anything, and a saved account's country change is
+  non-destructive: the working device is only replaced after the new sign-in
+  is approved and saved, so a cancelled or failed change keeps it.
 - **The whole US flow follows the country.** codepair and registration use
   `api.amazon.com`, the activation page is `www.amazon.com/code`, cookies are
   for `.amazon.com`, and token refresh, deregistration, the Luna origin and the
@@ -30,15 +34,16 @@ launched on firmware 14.020.001 and reproduced the French default.
   instead of ending the app with `application_error`.
 - **Sign-in errors are actionable and in English.** Cancellation, expiry,
   refusal and an incomplete response each say what happened and what to do,
-  and `SetUiLanguage("en")` now runs before the first request.
+  then return to the saved account or the country picker instead of ending the
+  app; `SetUiLanguage("en")` now runs before the first request.
 
 ### Added
 
 - Sanitised auth diagnostics: `codepair_ready` (market and hosts),
   `device_code_poll` (attempt, outcome, status), `device_code_expired`,
-  `device_code_cancelled`, `saved_signin_erased`, `saved_signin_rejected`, and
-  `market_selected` now also records `saved=1|0`. No code, token or cookie is
-  formatted into a line.
+  `device_code_cancelled`, `device_signin_failed` and `saved_signin_rejected`,
+  and `market_selected` now also records `saved=1|0`. No code, token or cookie
+  is formatted into a line.
 - Self-check lines `auth default market`, `auth markets` and `auth us
   endpoints`, next to the `native amazon codepair` probe.
 - `tests/amazon_market_test.cpp`: default region, unknown-value fallback,

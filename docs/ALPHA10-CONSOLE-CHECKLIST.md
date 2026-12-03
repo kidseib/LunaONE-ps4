@@ -9,7 +9,10 @@ the USB stick inserted: the journal is mirrored to it as `ps4-runtime.log`.
 
 Do not sign in yet. On the first screen press **Triangle: choose Amazon
 country**. The picker must open on `United States (amazon.com)`, not France.
-Press **Circle** to leave and check the journal:
+Move once to Canada, press **Cross**, then **Circle** at the activation
+screen: the picker must reopen on Canada and the journal must carry
+`market_selected market=ca saved=1`. Choose United States again, press
+**Circle** in the picker to return to the first screen, and check the journal:
 
 | Line | Expected |
 | --- | --- |
@@ -39,15 +42,21 @@ Open that address, approve the code, and watch the screen change on each poll.
 
 If the code expires instead, the screen must say so and the journal must carry
 `device_code_expired market=com attempts=N`. **Circle** during the wait must log
-`device_code_cancelled market=com` and return to the menu.
+`device_code_cancelled market=com`, show the reason, and return to the country
+picker (Circle there leaves to the first screen); the app must not stop.
 
 ## 3. Change country without reinstalling
 
-Press **Circle** to exit the app, start it again, and press **Triangle** on the
-saved-account screen (or the first screen). Choose another country, press
-**Cross**, then **Circle** before signing in. Restart: the picker must open on
-that country, which proves the choice was saved. Choose United States again
-before signing in; the saved account must still load.
+Exit to the first screen, start the app again and press **Triangle** on the
+saved-account screen. The picker must open on the account's own country
+(United States after section 2). Press **Circle**: the saved account must
+still be offered, because backing out of the picker changes nothing.
+
+Press **Triangle** again, choose another country, press **Cross**, then
+**Circle** at the activation screen. The saved account must still load and the
+journal must carry `device_signin_failed` with the cancellation. A replacement
+country only overwrites the account after its sign-in is approved and saved,
+so a failed or cancelled change never destroys the working one.
 
 ## 4. Streaming and decoder (unchanged from Alpha 9)
 
@@ -74,6 +83,8 @@ continued on the software decoder; send the reason either way.
 - `playback_failed <reason>` - the stream driver threw.
 - `session_error` followed by `stream_reconnect attempt=N delay_ms=...`.
 - `saved_signin_rejected` - the stored device was refused and sign-in restarted.
+- `device_signin_failed <reason>` - sign-in was cancelled, expired or refused;
+  the reason is on screen and the previous account was kept.
 
 Collect the log with **Square** on any message screen, or from the USB stick
 (`ps4-runtime.log`), and send it with a photo of the activation and error

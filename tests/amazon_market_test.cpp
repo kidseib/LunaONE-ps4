@@ -198,9 +198,33 @@ int main()
     // tells the player what to do: a one-second code, no queued reply.
     replies.clear();
     pair_lifetime = 1;
-    MustFail([] {
+    polls = 0;
+    bool expired = false;
+    try
+    {
         AmazonAuth::SignInWithCode("com", [](const DeviceCodeChallenge&) {}, [] { return false; });
-    });
+    }
+    catch (const std::runtime_error& error)
+    {
+        const std::string message = error.what();
+        expired = message.find("expired") != std::string::npos &&
+                  message.find("choose it") != std::string::npos;
+    }
+    assert(expired && polls == 0);
+
+    // Cancelling before the request reaches Amazon says so and asks nothing;
+    // the console returns to the country picker instead of stopping.
+    creates = 0;
+    bool cancelled = false;
+    try
+    {
+        AmazonAuth::SignInWithCode("com", [](const DeviceCodeChallenge&) {}, [] { return true; });
+    }
+    catch (const std::runtime_error& error)
+    {
+        cancelled = std::string(error.what()).find("cancelled") != std::string::npos;
+    }
+    assert(cancelled && creates == 0);
 
     std::cout << "Amazon market: default, switching, endpoints and persistence passed\n";
 }
