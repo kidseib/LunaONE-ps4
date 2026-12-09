@@ -242,10 +242,17 @@ class Desktop final : public lunanx::ui::SceneHost
             Desktop* self;
             ~Reopen()
             {
+                // The player called SDL_Quit(), so no controller handle survives it.
+                self->in_game_ = false;
+                self->controller_ = nullptr;
                 self->OpenControllers();
                 gtk_widget_grab_focus(self->area_);
             }
         } reopen{this};
+        // While a game runs the player's own thread owns SDL and the controller. This
+        // window's 16 ms timer keeps firing, so Tick() must not touch SDL: opening a
+        // pad there left ~AudioAndInput a handle to free under this object's feet.
+        in_game_ = true;
         lunaone::linux_desktop::Play(GTK_WINDOW(window_), client, game);
     }
 
@@ -568,23 +575,31 @@ class Desktop final : public lunanx::ui::SceneHost
 
     void Tick()
     {
-        // The controller drives the catalog while the window is in front.
-        SDL_GameControllerUpdate();
-        if (controller_ && !SDL_GameControllerGetAttached(controller_))
+        // The controller drives the catalog while the window is in front. During a
+        // game the player's thread owns SDL, so nothing here may touch it.
+        if (in_game_)
         {
-            SDL_GameControllerClose(controller_);
-            controller_ = nullptr;
+            scene_.Gamepad(nullptr, lunanx::input::ControllerFamily::Xbox);
         }
-        if (!controller_)
-            for (int i = 0; i < SDL_NumJoysticks() && !controller_; ++i)
-                if (SDL_IsGameController(i) && (controller_ = SDL_GameControllerOpen(i)))
-                    family_ = lunaone::desktop::ControllerFamilyOf(controller_);
-        if (controller_ && gtk_window_is_active(GTK_WINDOW(window_)))
+        else
         {
-            const auto state = lunaone::desktop::ReadControllerState(controller_);
-            scene_.Gamepad(&state, family_);
+            SDL_GameControllerUpdate();
+            if (controller_ && !SDL_GameControllerGetAttached(controller_))
+            {
+                SDL_GameControllerClose(controller_);
+                controller_ = nullptr;
+            }
+            if (!controller_)
+                for (int i = 0; i < SDL_NumJoysticks() && !controller_; ++i)
+                    if (SDL_IsGameController(i) && (controller_ = SDL_GameControllerOpen(i)))
+                        family_ = lunaone::desktop::ControllerFamilyOf(controller_);
+            if (controller_ && gtk_window_is_active(GTK_WINDOW(window_)))
+            {
+                const auto state = lunaone::desktop::ReadControllerState(controller_);
+                scene_.Gamepad(&state, family_);
+            }
+            else scene_.Gamepad(nullptr, lunanx::input::ControllerFamily::Xbox);
         }
-        else scene_.Gamepad(nullptr, lunanx::input::ControllerFamily::Xbox);
         const auto now = std::chrono::steady_clock::now();
         if (scene_.Animating() || now >= next_clock_)
         {
@@ -664,14 +679,26 @@ class Desktop final : public lunanx::ui::SceneHost
                 // most, and the reason goes to the log instead of being swallowed.
                 if (!failure.empty() && ++attempts_[address] < 3)
                 {
+                    // Forgetting the request is what makes the retry real: ImageReady
+                    // only queues an address that is not in requested_ yet.
+                    requested_.erase(address);
                     lunanx::LogRuntimeEvent("http", "artwork_failed",
                                             failure + " " + lunanx::SanitizeRuntimeUrl(address));
                     return;
                 }
                 images_cache_[address] = picture;
-                // Covers are never evicted otherwise; keep the cache bounded.
+                // Covers are never evicted otherwise; keep the cache bounded, but
+                // never drop the cover just stored, or it is re-fetched for ever.
                 while (images_cache_.size() > kMaximumCachedArtwork)
-                    images_cache_.erase(images_cache_.begin());
+                {
+                    auto victim = images_cache_.begin();
+                    if (victim->first == address)
+                    {
+                        ++victim;
+                        if (victim == images_cache_.end()) break;
+                    }
+                    images_cache_.erase(victim);
+                }
                 Redraw();
             });
         }
@@ -695,6 +722,8 @@ class Desktop final : public lunanx::ui::SceneHost
     std::mutex images_mutex_;
     std::condition_variable images_ready_;
     bool stopping_ = false;
+    // True between Play() and the game's end; the player owns SDL while it is set.
+    bool in_game_ = false;
     std::thread images_;
 };
 } // namespace
