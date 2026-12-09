@@ -229,18 +229,24 @@ bool SavePlaybackPreferences(const PlaybackPreferences& settings)
     if (!ValidPlaybackPreferences(settings)) return false;
     {
         std::lock_guard lock(storage_lock);
-        PrepareAppStorage();
-        std::ostringstream file;
-        file << settings.height << ' ' << settings.mbps << ' ' << static_cast<int>(settings.priority) << '\n'
-             << settings.fps << ' ' << settings.volume << ' ' << settings.buffer_ms << ' ' << settings.audio << ' '
-             << settings.swap_ab << ' ' << settings.diagnostics << ' ' << settings.simple_library << ' '
-             << settings.region << ' ' << (settings.language.empty() ? "-" : settings.language) << ' '
-             << (settings.market.empty() ? "-" : settings.market) << ' ' << static_cast<int>(settings.decoder) << ' '
-             << static_cast<int>(settings.filter) << ' ' << settings.swap_xy << ' ' << settings.invert_left_y << ' '
-             << settings.automatic << ' ' << settings.fullscreen << ' ' << settings.virtual_keyboard << ' '
-             << (settings.profile == QualityProfile::Ultra) << ' ' << static_cast<int>(settings.profile) << ' '
-             << kQualityDefaults << '\n';
-        if (!WriteFileAtomically(Path(), file.str())) return false;
+        // PrepareAppStorage throws when the folder is missing or read-only, and the
+        // callers check the bool instead of catching: never let it escape.
+        try
+        {
+            PrepareAppStorage();
+            std::ostringstream file;
+            file << settings.height << ' ' << settings.mbps << ' ' << static_cast<int>(settings.priority) << '\n'
+                 << settings.fps << ' ' << settings.volume << ' ' << settings.buffer_ms << ' ' << settings.audio << ' '
+                 << settings.swap_ab << ' ' << settings.diagnostics << ' ' << settings.simple_library << ' '
+                 << settings.region << ' ' << (settings.language.empty() ? "-" : settings.language) << ' '
+                 << (settings.market.empty() ? "-" : settings.market) << ' ' << static_cast<int>(settings.decoder) << ' '
+                 << static_cast<int>(settings.filter) << ' ' << settings.swap_xy << ' ' << settings.invert_left_y << ' '
+                 << settings.automatic << ' ' << settings.fullscreen << ' ' << settings.virtual_keyboard << ' '
+                 << (settings.profile == QualityProfile::Ultra) << ' ' << static_cast<int>(settings.profile) << ' '
+                 << kQualityDefaults << '\n';
+            if (!WriteFileAtomically(Path(), file.str())) return false;
+        }
+        catch (...) { return false; }
     }
     if (!settings.language.empty()) SetUiLanguage(settings.language);
     return true;
@@ -285,8 +291,12 @@ std::vector<PlaybackChoice> PlaybackChoices(const PlaybackPreferences& settings,
     auto section = PlaybackSection::General;
     const auto append = [&]<class T>(const char* title, T PlaybackPreferences::*field,
                                     std::vector<T> values, std::vector<std::string> labels) {
-        const auto selected = std::find(values.begin(), values.end(), settings.*field) - values.begin();
-        choices.push_back({section, Tr(title), std::move(labels), static_cast<std::size_t>(selected),
+        // A stored value that is not in the list used to leave `selected` at
+        // values.size(), which the callers index unchecked. Fall back to the first.
+        const auto found = std::find(values.begin(), values.end(), settings.*field);
+        const auto selected = found == values.end() ? std::size_t{0}
+                                                    : static_cast<std::size_t>(found - values.begin());
+        choices.push_back({section, Tr(title), std::move(labels), selected,
             [field, values = std::move(values)](PlaybackPreferences& value, std::size_t index) {
                 value.*field = values.at(index);
             }});
@@ -305,8 +315,10 @@ std::vector<PlaybackChoice> PlaybackChoices(const PlaybackPreferences& settings,
     const auto effective = ResolvedPlaybackPreferences(settings);
     const auto video = [&]<class T>(const char* title, T PlaybackPreferences::*field,
                                    std::vector<T> values, std::vector<std::string> labels) {
-        const auto selected = std::find(values.begin(), values.end(), effective.*field) - values.begin();
-        choices.push_back({section, Tr(title), std::move(labels), static_cast<std::size_t>(selected),
+        const auto found = std::find(values.begin(), values.end(), effective.*field);
+        const auto selected = found == values.end() ? std::size_t{0}
+                                                    : static_cast<std::size_t>(found - values.begin());
+        choices.push_back({section, Tr(title), std::move(labels), selected,
             [field, values = std::move(values)](PlaybackPreferences& value, std::size_t index) {
                 value = ResolvedPlaybackPreferences(value);
                 value.profile = QualityProfile::None;
