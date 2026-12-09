@@ -23,7 +23,10 @@ namespace lunanx
 namespace
 {
 using Version = std::array<unsigned, 3>;
-constexpr char GithubApi[] = "https://api.github.com/repos/kazar-root/LunaONE";
+// This fork publishes its own releases, so the updater must look here and not at
+// upstream. One slug drives both URLs so the check and the download cannot drift.
+constexpr char GithubRepo[] = "kidseib/LunaONE-ps4";
+const std::string GithubApi = std::string("https://api.github.com/repos/") + GithubRepo;
 
 // "V0.1", "0.1" or "0.1.2": two or three numbers, the missing patch being 0.
 std::optional<Version> ParseVersion(std::string_view text)
@@ -78,7 +81,7 @@ std::string DisplayVersion(const Version& version)
     return text;
 }
 
-constexpr char DownloadPrefix[] = "https://github.com/kazar-root/LunaONE/releases/download/";
+const std::string DownloadPrefix = std::string("https://github.com/") + GithubRepo + "/releases/download/";
 
 // The SHA-256 that SHA256SUMS.txt gives for `name`, in lowercase hexadecimal.
 std::string ExpectedSha256(const std::string& sums, const std::string& name)
