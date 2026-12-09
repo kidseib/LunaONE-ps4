@@ -9,6 +9,7 @@
 #include "../desktop/sdl_controllers.hpp"
 #include "core/http_client.hpp"
 #include "core/i18n.hpp"
+#include "core/runtime_journal.hpp"
 #include "core/playback_preferences.hpp"
 #include "input/controller_labels.hpp"
 #include "ui/library_scene.hpp"
@@ -617,14 +618,28 @@ class Desktop final : public lunanx::ui::SceneHost
                 queue_.pop_front();
             }
             Pic picture;
+            std::string failure;
             try
             {
-                const auto host = address.substr(8, address.find('/', 8) - 8);
-                if (address.starts_with("https://") &&
-                    (host.ends_with(".media-amazon.com") || host.ends_with(".images-amazon.com")))
+                // Validate before slicing. A short or malformed address used to throw
+                // out_of_range here, and the cover was dropped without a word.
+                const auto slash = address.find('/', 8);
+                const auto host = address.starts_with("https://")
+                    ? address.substr(8, slash == std::string::npos ? std::string::npos : slash - 8)
+                    : std::string();
+                if (!address.starts_with("https://") ||
+                    !(host.ends_with(".media-amazon.com") || host.ends_with(".images-amazon.com")))
+                {
+                    lunanx::LogRuntimeEvent("http", "artwork_rejected", lunanx::SanitizeRuntimeUrl(address));
+                }
+                else
                 {
                     const auto response = lunanx::HttpClient{}.Get(address, "LunaONE", {}, 3, 8);
-                    if (response.status_code == 200 && response.body.size() < 8 * 1024 * 1024)
+                    if (response.status_code != 200 || response.body.empty() ||
+                        response.body.size() >= 8 * 1024 * 1024)
+                        failure = "status=" + std::to_string(response.status_code) +
+                                  " bytes=" + std::to_string(response.body.size());
+                    else
                     {
                         std::unique_ptr<GdkPixbufLoader, decltype(&g_object_unref)> loader(gdk_pixbuf_loader_new(), &g_object_unref);
                         if (gdk_pixbuf_loader_write(loader.get(), reinterpret_cast<const guchar*>(response.body.data()),
@@ -635,8 +650,23 @@ class Desktop final : public lunanx::ui::SceneHost
                     }
                 }
             }
-            catch (const std::exception&) {}
-            Post([this, address, picture] {
+            catch (const std::exception& error) { failure = error.what(); }
+            Post([this, address, picture, failure] {
+                if (picture)
+                {
+                    images_cache_[address] = picture;
+                    Redraw();
+                    return;
+                }
+                // A rejected address is remembered so it is not asked for again. A
+                // failed download is not: the next redraw retries it, three times at
+                // most, and the reason goes to the log instead of being swallowed.
+                if (!failure.empty() && ++attempts_[address] < 3)
+                {
+                    lunanx::LogRuntimeEvent("http", "artwork_failed",
+                                            failure + " " + lunanx::SanitizeRuntimeUrl(address));
+                    return;
+                }
                 images_cache_[address] = picture;
                 Redraw();
             });
@@ -652,6 +682,8 @@ class Desktop final : public lunanx::ui::SceneHost
     lunanx::input::ControllerFamily family_ = lunanx::input::ControllerFamily::Xbox;
     std::chrono::steady_clock::time_point next_clock_ {};
     std::map<std::string, Pic> images_cache_;
+    // Touched only from Post(), which runs on the interface thread.
+    std::map<std::string, int> attempts_;
     std::set<std::string> requested_;
     std::deque<std::string> queue_;
     std::mutex images_mutex_;

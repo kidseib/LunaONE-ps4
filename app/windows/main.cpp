@@ -9,6 +9,7 @@
 #include "player.hpp"
 #include "core/http_client.hpp"
 #include "core/i18n.hpp"
+#include "core/runtime_journal.hpp"
 #include "core/playback_preferences.hpp"
 #include "luna/amazon_auth.hpp"
 #include "ui/library_scene.hpp"
@@ -588,9 +589,18 @@ class Desktop final : public lunanx::ui::SceneHost
                 queue_.pop_front();
             }
             ComPtr<IWICBitmap> picture;
-            try { picture = Decode(address); }
-            catch (const std::exception&) {}
-            Post([this, address, picture] {
+            std::string failure;
+            try { picture = Decode(address, failure); }
+            catch (const std::exception& error) { failure = error.what(); }
+            Post([this, address, picture, failure] {
+                if (!picture && !failure.empty() && ++attempts_[address] < 3)
+                {
+                    // Not cached: forget the request so the next redraw tries again.
+                    requested_.erase(address);
+                    lunanx::LogRuntimeEvent("http", "artwork_failed",
+                                            failure + " " + lunanx::SanitizeRuntimeUrl(address));
+                    return;
+                }
                 decoded_[address] = picture;
                 Redraw();
             });
@@ -598,7 +608,9 @@ class Desktop final : public lunanx::ui::SceneHost
         CoUninitialize();
     }
 
-    ComPtr<IWICBitmap> Decode(const std::string& address)
+    // reason stays empty when the address is not one of Luna's image hosts; it
+    // carries the failure text when a valid address could not be fetched.
+    ComPtr<IWICBitmap> Decode(const std::string& address, std::string& reason)
     {
         ComPtr<IWICBitmapDecoder> decoder;
         if (address == "lunaone:logo")
@@ -613,12 +625,25 @@ class Desktop final : public lunanx::ui::SceneHost
         }
         else
         {
-            const auto host = address.substr(8, address.find('/', 8) - 8);
+            // Validate before slicing. A short or malformed address used to throw
+            // out_of_range here, and the cover was dropped without a word.
+            const auto slash = address.find('/', 8);
+            const auto host = address.starts_with("https://")
+                ? address.substr(8, slash == std::string::npos ? std::string::npos : slash - 8)
+                : std::string();
             if (!address.starts_with("https://") ||
                 !(host.ends_with(".media-amazon.com") || host.ends_with(".images-amazon.com")))
+            {
+                lunanx::LogRuntimeEvent("http", "artwork_rejected", lunanx::SanitizeRuntimeUrl(address));
                 return {};
+            }
             const auto response = lunanx::HttpClient {}.Get(address, "LunaONE", {}, 3, 8);
-            if (response.status_code != 200 || response.body.empty() || response.body.size() > 8 * 1024 * 1024) return {};
+            if (response.status_code != 200 || response.body.empty() || response.body.size() > 8 * 1024 * 1024)
+            {
+                reason = "status=" + std::to_string(response.status_code) +
+                         " bytes=" + std::to_string(response.body.size());
+                return {};
+            }
             ComPtr<IWICStream> stream;
             if (FAILED(wic_->CreateStream(stream.GetAddressOf())) ||
                 FAILED(stream->InitializeFromMemory(reinterpret_cast<BYTE*>(const_cast<char*>(response.body.data())),
@@ -658,6 +683,8 @@ class Desktop final : public lunanx::ui::SceneHost
     std::map<std::string, ComPtr<IWICBitmap>> decoded_;
     std::map<std::string, ComPtr<ID2D1Bitmap>> bitmaps_;
     std::set<std::string> requested_;
+    // Touched only from Post(), which runs on the interface thread.
+    std::map<std::string, int> attempts_;
     std::deque<std::string> queue_;
     std::mutex images_mutex_;
     std::condition_variable images_ready_;
