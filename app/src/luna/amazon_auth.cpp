@@ -120,7 +120,11 @@ std::string UrlDecode(const std::string& value)
     {
         if (value[i] == '%' && i + 2 < value.size())
         {
-            out.push_back(static_cast<char>(std::stoi(value.substr(i + 1, 2), nullptr, 16)));
+            // A bad escape ("%zz") used to throw out of the sign-in path; keep the
+            // character as it is instead.
+            char* end = nullptr;
+            const long code = std::strtol(value.c_str() + i + 1, &end, 16);
+            out.push_back(end == value.c_str() + i + 3 ? static_cast<char>(code) : value[i]);
             i += 2;
         }
         else
