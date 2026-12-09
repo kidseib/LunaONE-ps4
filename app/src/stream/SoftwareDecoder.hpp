@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
+#include "core/runtime_journal.hpp"
 #include "stream/DecodeQueuePolicy.hpp"
 #include "stream/VideoDecoder.hpp"
 
@@ -18,6 +19,7 @@ extern "C" {
 #include <mutex>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -115,14 +117,31 @@ class SoftwareDecoder final : public VideoDecoder
             lock.unlock();
             if (unit.reset) avcodec_flush_buffers(context_);
             bool decoded = false;
+            std::string reason;
             try { decoded = DecodeUnit(unit); }
-            catch (const std::exception&) {}
+            catch (const std::exception& error) { reason = error.what(); }
             if (!decoded)
             {
+                // A unit that does not decode used to vanish without a trace and the
+                // picture simply froze. Say why, at most once a second.
+                ReportDecodeFailure(reason.empty() ? std::string("unit_rejected") : reason);
                 lock.lock();
                 if (unit.generation == generation_) ResetQueue();
             }
         }
+    }
+
+    void ReportDecodeFailure(const std::string& reason)
+    {
+        const auto now = Clock::now();
+        if (now - last_failure_report_ < std::chrono::seconds(1))
+        {
+            ++suppressed_failures_;
+            return;
+        }
+        last_failure_report_ = now;
+        const std::string suppressed = std::to_string(std::exchange(suppressed_failures_, 0));
+        LogRuntimeEvent("video", "decode_failed", reason.substr(0, 200) + " suppressed=" + suppressed);
     }
 
     bool DecodeUnit(const Unit& unit)
@@ -176,6 +195,8 @@ class SoftwareDecoder final : public VideoDecoder
     std::size_t queued_bytes_ = 0;
     std::uint64_t generation_ = 0;
     bool needs_idr_ = true, stopping_ = false;
+    Clock::time_point last_failure_report_{};
+    std::size_t suppressed_failures_ = 0;
     std::thread worker_;
 };
 }
