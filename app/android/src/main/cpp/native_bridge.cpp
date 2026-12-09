@@ -650,7 +650,13 @@ extern "C" JNIEXPORT jstring JNICALL Java_app_lunacore_android_MainActivity_nati
         if (!file) return Text(env, lunanx::Tr("Impossible de télécharger la mise à jour."));
         return Text(env, std::string());
     }
-    catch (const std::exception& error) { return Text(env, error.what()); }
+    catch (const std::exception& error)
+    {
+        // Text() itself can throw (JNI out of memory, invalid UTF-8 in the message),
+        // and an exception leaving this function kills the process.
+        try { return Text(env, error.what()); }
+        catch (...) { env->ExceptionClear(); return nullptr; }
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL Java_app_lunacore_android_MainActivity_nativeInput(
