@@ -15,6 +15,8 @@ constexpr int StereoSamples(int milliseconds) { return milliseconds * 96; }
 inline void ApplyVolume(std::span<std::int16_t> samples, int percent)
 {
     if (percent == 100) return;
+    // Keep the multiply inside int: an unclamped percent overflows near 65537.
+    percent = std::clamp(percent, 0, 200);
     for (auto& sample : samples)
         sample = static_cast<std::int16_t>(std::clamp(static_cast<int>(sample) * percent / 100, -32768, 32767));
 }

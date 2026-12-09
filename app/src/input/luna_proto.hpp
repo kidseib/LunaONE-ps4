@@ -28,7 +28,10 @@ class ProtoWriter
     {
         Key(field, 2);
         PutVarint(size);
-        out_.insert(out_.end(), data, data + size);
+        // An empty submessage passes data == nullptr; inserting a null range is
+        // undefined behaviour, so only touch the buffer when there is something.
+        if (size)
+            out_.insert(out_.end(), data, data + size);
         return *this;
     }
 

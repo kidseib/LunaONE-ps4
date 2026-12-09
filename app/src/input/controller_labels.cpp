@@ -44,7 +44,9 @@ std::string PadButtonName(ControllerFamily family, PadButton button)
     const auto& names = family == ControllerFamily::PlayStation ? playstation
                       : family == ControllerFamily::Nintendo    ? nintendo
                                                                 : xbox;
-    return names[static_cast<std::size_t>(button)];
+    const auto index = static_cast<std::size_t>(button);
+    // A caller with an out-of-range value would read past the array.
+    return index < names.size() ? names[index] : "?";
 }
 
 std::string ExitChordName(ControllerFamily family)
