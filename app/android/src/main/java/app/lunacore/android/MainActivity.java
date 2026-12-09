@@ -746,7 +746,13 @@ public final class MainActivity extends Activity {
                 result = t("Impossible de vérifier les mises à jour sur GitHub.");
             }
             String message = result;
-            String update = nativeUpdateVersion();
+            String update;
+            try {
+                update = nativeUpdateVersion();
+            } catch (RuntimeException failure) {
+                // A JNI failure here must not take the updates thread down.
+                update = "";
+            }
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || !progress.isShowing()) return;
                 progress.dismiss();
