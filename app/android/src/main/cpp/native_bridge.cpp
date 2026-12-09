@@ -605,8 +605,14 @@ extern "C" JNIEXPORT jstring JNICALL Java_app_lunacore_android_MainActivity_nati
 // "V0.4" when the last check found an APK to install, otherwise empty.
 extern "C" JNIEXPORT jstring JNICALL Java_app_lunacore_android_MainActivity_nativeUpdateVersion(JNIEnv* env, jclass)
 {
-    std::lock_guard lock(update_mutex);
-    return Text(env, last_update.Downloadable() ? "V" + last_update.version : std::string());
+    // Every other entry point catches. An exception leaving a JNI function kills
+    // the process instead of reaching Java, so catch here too.
+    try
+    {
+        std::lock_guard lock(update_mutex);
+        return Text(env, last_update.Downloadable() ? "V" + last_update.version : std::string());
+    }
+    catch (const std::exception& error) { Throw(env, error); return nullptr; }
 }
 
 // Downloads and checks the APK into `path`; returns an error message, or an
