@@ -68,14 +68,27 @@ D2D1_COLOR_F Color(std::uint32_t argb, float opacity = 1)
             ((argb >> 24) & 255) / 255.f * opacity};
 }
 
+// Covers stay decoded in memory for the life of the process; keep the caches bounded.
+constexpr std::size_t kMaximumCachedArtwork = 256;
+
 // "Wi-Fi" or "LAN" for the connected adapter with a gateway.
 std::string NetworkLabel()
 {
     ULONG size = 16 * 1024;
     std::vector<unsigned char> buffer(size);
     auto addresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
-    if (GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
-                             nullptr, addresses, &size) != NO_ERROR)
+    auto error = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
+                                      nullptr, addresses, &size);
+    if (error == ERROR_BUFFER_OVERFLOW)
+    {
+        // The call reports the size it needs; a machine with many adapters exceeds
+        // the first 16 KB and used to lose the label.
+        buffer.resize(size);
+        addresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+        error = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
+                                     nullptr, addresses, &size);
+    }
+    if (error != NO_ERROR)
         return {};
     for (auto adapter = addresses; adapter; adapter = adapter->Next)
         if (adapter->OperStatus == IfOperStatusUp && adapter->FirstGatewayAddress)
@@ -571,6 +584,8 @@ class Desktop final : public lunanx::ui::SceneHost
         ComPtr<ID2D1Bitmap> bitmap;
         target_->CreateBitmapFromWicBitmap(decoded->second.Get(), nullptr, bitmap.GetAddressOf());
         bitmaps_[address] = bitmap;
+        while (bitmaps_.size() > kMaximumCachedArtwork)
+            bitmaps_.erase(bitmaps_.begin());
         return bitmap;
     }
 
@@ -602,6 +617,8 @@ class Desktop final : public lunanx::ui::SceneHost
                     return;
                 }
                 decoded_[address] = picture;
+                while (decoded_.size() > kMaximumCachedArtwork)
+                    decoded_.erase(decoded_.begin());
                 Redraw();
             });
         }
@@ -637,7 +654,8 @@ class Desktop final : public lunanx::ui::SceneHost
                 lunanx::LogRuntimeEvent("http", "artwork_rejected", lunanx::SanitizeRuntimeUrl(address));
                 return {};
             }
-            const auto response = lunanx::HttpClient {}.Get(address, "LunaONE", {}, 3, 8);
+            // A short timeout: the window cannot close until this returns (N3).
+            const auto response = lunanx::HttpClient {}.Get(address, "LunaONE", {}, 2, 4);
             if (response.status_code != 200 || response.body.empty() || response.body.size() > 8 * 1024 * 1024)
             {
                 reason = "status=" + std::to_string(response.status_code) +

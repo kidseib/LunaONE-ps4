@@ -634,7 +634,8 @@ class Desktop final : public lunanx::ui::SceneHost
                 }
                 else
                 {
-                    const auto response = lunanx::HttpClient{}.Get(address, "LunaONE", {}, 3, 8);
+                    // A short timeout: the window cannot close until this returns.
+                    const auto response = lunanx::HttpClient{}.Get(address, "LunaONE", {}, 2, 4);
                     if (response.status_code != 200 || response.body.empty() ||
                         response.body.size() >= 8 * 1024 * 1024)
                         failure = "status=" + std::to_string(response.status_code) +
@@ -668,6 +669,9 @@ class Desktop final : public lunanx::ui::SceneHost
                     return;
                 }
                 images_cache_[address] = picture;
+                // Covers are never evicted otherwise; keep the cache bounded.
+                while (images_cache_.size() > kMaximumCachedArtwork)
+                    images_cache_.erase(images_cache_.begin());
                 Redraw();
             });
         }
@@ -681,6 +685,8 @@ class Desktop final : public lunanx::ui::SceneHost
     SDL_GameController* controller_ = nullptr;
     lunanx::input::ControllerFamily family_ = lunanx::input::ControllerFamily::Xbox;
     std::chrono::steady_clock::time_point next_clock_ {};
+    // Covers stay decoded in memory for the life of the process; keep it bounded.
+    static constexpr std::size_t kMaximumCachedArtwork = 256;
     std::map<std::string, Pic> images_cache_;
     // Touched only from Post(), which runs on the interface thread.
     std::map<std::string, int> attempts_;
