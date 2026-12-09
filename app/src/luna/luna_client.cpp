@@ -710,7 +710,21 @@ json_t* LunaClient::Call(const std::string& operation, json_t* body) const
     free(text);
 
     const std::string url = account_.proxy_url + "/" + operation;
-    const HttpResponse response = http_.Post(url, kBrowserUserAgent, ProxyHeaders(), payload);
+    HttpResponse response;
+    try
+    {
+        response = http_.Post(url, kBrowserUserAgent, ProxyHeaders(), payload);
+    }
+    catch (const std::runtime_error& error)
+    {
+        // The HTTP client throws a plain runtime_error when the connection itself
+        // fails. Keep its text in the log, and raise a LunaError: the country
+        // fallback and the per-tab retry catch LunaError, and the screen then shows
+        // a readable message instead of the curl one. Without this the fallback was
+        // skipped and one hiccup dropped the whole catalog.
+        LogRuntimeEvent("luna", "call_transport_failed", operation + " " + error.what());
+        throw LunaError(Tr("Impossible de joindre le serveur Luna.") + " (" + operation + ")");
+    }
     LogRuntimeEvent("luna", "call", operation + " status=" + std::to_string(response.status_code));
 
     if (response.status_code == 401 || response.status_code == 403)
