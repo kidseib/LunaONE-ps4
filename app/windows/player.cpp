@@ -212,13 +212,18 @@ class Audio
             error_ = true;
             return false;
         }
-        for (auto& block : blocks_)
+        for (std::size_t i = 0; i < blocks_.size(); ++i)
         {
+            auto& block = blocks_[i];
             block.header.lpData = reinterpret_cast<LPSTR>(block.samples.data());
             block.header.dwBufferLength = static_cast<DWORD>(block.samples.size() * sizeof(std::int16_t));
             block.header.dwUser = reinterpret_cast<DWORD_PTR>(&block);
             if (waveOutPrepareHeader(output_, &block.header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
             {
+                // Release the headers prepared before this one, so the mixer is not
+                // left holding pointers into this object.
+                for (std::size_t done = 0; done < i; ++done)
+                    waveOutUnprepareHeader(output_, &blocks_[done].header, sizeof(WAVEHDR));
                 error_ = true;
                 return false;
             }
