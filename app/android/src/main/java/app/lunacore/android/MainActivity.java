@@ -873,12 +873,17 @@ public final class MainActivity extends Activity {
             try {
                 result = operation.run(job);
             } catch (RuntimeException failure) {
-                if (!job.cancelled) error = failure.getMessage();
+                // getMessage() may be null: the old code then threw a
+                // NullPointerException on the engine thread and killed the app.
+                if (!job.cancelled) error = failure.getMessage() == null ? "Erreur inattendue." : failure.getMessage();
             }
             try {
                 registered = nativeHasRegistration();
             } catch (RuntimeException failure) {
-                if (error.isEmpty()) error = failure.getMessage();
+                if (error.isEmpty()) {
+                    String message = failure.getMessage();
+                    error = message == null ? "Erreur inattendue." : message;
+                }
             }
             String[] items = result;
             String detail = error;

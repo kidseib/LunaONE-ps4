@@ -170,14 +170,25 @@ void Throw(JNIEnv* env, const std::exception& error) noexcept
     {
         const auto ctor = env->GetMethodID(type, "<init>", "(Ljava/lang/String;)V");
         CheckJava(env, "Erreur Android.");
+        if (!ctor)
+        {
+            // NewObject with a null constructor would fault.
+            env->ThrowNew(type, "Erreur LunaONE.");
+            env->DeleteLocalRef(type);
+            return;
+        }
         const auto object = static_cast<jthrowable>(env->NewObject(type, ctor, Text(env, error.what())));
         if (object)
+        {
             env->Throw(object);
+            env->DeleteLocalRef(object);
+        }
     }
     catch (...)
     {
         env->ThrowNew(type, "Erreur LunaONE.");
     }
+    env->DeleteLocalRef(type);
 }
 
 template <class Action>
@@ -370,6 +381,10 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_app_lunacore_android_MainActivity
         MergeExplored();
         if (explore)
         {
+            // StartExploring() may still be walking the catalog on another thread;
+            // stop it first, as nativePlay does, before this run touches the same
+            // client state.
+            StopExploring();
             Job job(env, listener);
             std::set<std::string> known;
             for (const auto& game : catalog)
@@ -629,6 +644,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_app_lunacore_android_MainActivity_nati
         }
         const auto data = lunanx::DownloadUpdate(update);
         std::ofstream file(Utf8(env, path), std::ios::binary | std::ios::trunc);
+        if (!file.is_open()) return Text(env, lunanx::Tr("Impossible d’écrire la mise à jour."));
         file.write(data.data(), static_cast<std::streamsize>(data.size()));
         file.close();
         if (!file) return Text(env, lunanx::Tr("Impossible de télécharger la mise à jour."));

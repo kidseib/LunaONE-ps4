@@ -31,8 +31,11 @@ final class AndroidHttp {
             HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
             try {
                 connection.setInstanceFollowRedirects(false);
-                connection.setConnectTimeout(Math.min(connectMs, totalMs));
-                connection.setReadTimeout(totalMs);
+                // The deadline is shared by every redirect hop; a full per-hop
+                // timeout let one call take four times as long as asked.
+                long remainingMs = Math.max(1, (deadline - System.nanoTime()) / 1_000_000L);
+                connection.setConnectTimeout((int) Math.min(connectMs, remainingMs));
+                connection.setReadTimeout((int) remainingMs);
                 connection.setUseCaches(false);
                 connection.setRequestMethod(method);
                 connection.setRequestProperty("User-Agent", agent);
