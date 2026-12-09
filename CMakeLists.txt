@@ -41,6 +41,9 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(lunaone_is_ios ON)
 endif()
 set(lunaone_cli_default ON)
+if(LUNAONE_PS4)
+    set(lunaone_cli_default OFF)
+endif()
 if(lunaone_is_ios)
     set(lunaone_cli_default OFF)
     enable_language(OBJCXX)
@@ -49,7 +52,18 @@ elseif(ANDROID)
     set(lunaone_cli_default OFF)
     set(lunaone_http app/android/src/main/cpp/http_client.cpp)
 else()
-    find_package(CURL REQUIRED)
+    if(LUNAONE_PS4)
+        # curl and the WebRTC engine must share the same Mbed TLS build.
+        find_path(LUNAONE_PS4_CURL_INCLUDE curl/curl.h REQUIRED)
+        find_library(LUNAONE_PS4_CURL curl REQUIRED)
+        add_library(CURL::libcurl STATIC IMPORTED)
+        set_target_properties(CURL::libcurl PROPERTIES
+            IMPORTED_LOCATION "${LUNAONE_PS4_CURL}"
+            INTERFACE_INCLUDE_DIRECTORIES "${LUNAONE_PS4_CURL_INCLUDE}"
+            INTERFACE_COMPILE_DEFINITIONS CURL_STATICLIB)
+    else()
+        find_package(CURL REQUIRED)
+    endif()
     set(lunaone_http app/src/core/http_client.cpp)
 endif()
 
@@ -65,6 +79,9 @@ option(LUNACORE_BUILD_ANDROID_APP "Build the native Android application library"
 option(LUNACORE_BUILD_LINUX_APP "Build the native Linux GTK application" OFF)
 option(LUNACORE_BUILD_FREEBSD_APP "Build the native FreeBSD GTK application" OFF)
 option(LUNACORE_BUILD_STREAM "Build the shared native WebRTC streaming library" OFF)
+if(LUNAONE_PS4)
+    set(LUNACORE_BUILD_STREAM ON)
+endif()
 if(LUNACORE_BUILD_LINUX_APP)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
         message(FATAL_ERROR "Select a Linux toolchain to build the Linux application.")
@@ -126,6 +143,10 @@ add_library(lunaone_core STATIC
     ${lunaone_http}
     app/src/core/i18n.cpp
     app/src/core/runtime_journal.cpp
+    app/src/core/playback_stage.cpp
+    app/src/core/ascii_text.cpp
+    app/src/core/log_mirror.cpp
+    app/src/core/text_wrap.cpp
     app/src/input/luna_client_messages.cpp
     app/src/input/luna_input_encoder.cpp
     app/src/input/controller_labels.cpp
@@ -229,6 +250,32 @@ if(LUNACORE_BUILD_STREAM OR LUNACORE_BUILD_MACOS_PLAYER OR LUNACORE_BUILD_IPADOS
         # timeBeginPeriod keeps the network loop's 1 ms waits at 1 ms.
         target_link_libraries(lunaone_stream PRIVATE winmm)
     endif()
+endif()
+
+if(LUNAONE_PS4)
+    # One source of truth for the build label: it reaches the app through
+    # LUNAONE_PS4_BUILD and package.sh through lunaone-version.txt.
+    set(LUNAONE_PS4_VERSION "alpha.12" CACHE STRING "LunaONE PS4 build label")
+    file(WRITE "${CMAKE_BINARY_DIR}/lunaone-version.txt" "${LUNAONE_PS4_VERSION}\n")
+
+    find_path(LUNAONE_PS4_FFMPEG_INCLUDE libavcodec/avcodec.h REQUIRED)
+    find_library(LUNAONE_PS4_AVCODEC avcodec REQUIRED)
+    find_library(LUNAONE_PS4_SWSCALE swscale REQUIRED)
+    find_library(LUNAONE_PS4_AVUTIL avutil REQUIRED)
+    # native_https.cpp is built only into the PS4 executable: it is the
+    # socket + Mbed TLS transport that does not depend on libcurl's multi
+    # handle, and the desktop builds keep libcurl.
+    # Both decoder backends are ordinary translation units: the software path
+    # (FFmpeg) and the PS4 hardware path (libSceVideodec2, selected behind
+    # lunanx::video::VideoDecoder by app/src/stream/VideoDecoder.cpp).
+    add_executable(lunaone_ps4 app/ps4/main.cpp app/ps4/dns.c app/ps4/selfcheck.cpp
+        app/src/core/native_https.cpp
+        app/src/stream/VideoDecoder.cpp app/src/stream/Ps4VideoDecoder.cpp)
+    target_compile_definitions(lunaone_ps4 PRIVATE LUNAONE_PS4_BUILD="${LUNAONE_PS4_VERSION}")
+    target_include_directories(lunaone_ps4 PRIVATE app/src "${LUNAONE_PS4_FFMPEG_INCLUDE}")
+    target_link_libraries(lunaone_ps4 PRIVATE LunaONE::Stream opus CURL::libcurl mbedtls mbedx509 mbedcrypto
+        "${LUNAONE_PS4_AVCODEC}" "${LUNAONE_PS4_SWSCALE}" "${LUNAONE_PS4_AVUTIL}"
+        SceSysmodule SceRandom SceNetCtl SceSystemService SceVideoOut SceAudioOut ScePad SceUserService)
 endif()
 
 if(LUNACORE_BUILD_ANDROID_APP)

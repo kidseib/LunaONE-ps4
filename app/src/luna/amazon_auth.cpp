@@ -12,6 +12,7 @@ LUNANX_SOURCE_ORIGIN(u2d8a9aecfc8f3c8f9e7a, "2d8a9aecfc8f3c8f9e7a")
 #include "core/runtime_journal.hpp"
 #include "luna_client.hpp"
 #include "device_code_policy.hpp"
+#include "device_code_pacing.hpp"
 
 #include <jansson.h>
 #include <mbedtls/base64.h>
@@ -24,11 +25,10 @@ LUNANX_SOURCE_ORIGIN(u2d8a9aecfc8f3c8f9e7a, "2d8a9aecfc8f3c8f9e7a")
 #include <sys/stat.h>
 
 #include <algorithm>
-#include <chrono>
-#include <thread>
 #include <cmath>
 #include <cctype>
 #include <cstdio>
+#include <ctime>
 #include <memory>
 #include <random>
 
@@ -220,7 +220,7 @@ DeviceRegistration ParseRegistration(const HttpResponse& response, const AmazonM
     json_t* website_cookies = json_object_get(tokens, "website_cookies");
     registration.cookies = ParseCookies(website_cookies, domain);
     if (registration.refresh_token.empty())
-        throw LunaError(Tr("Réponse d'enregistrement incomplète (aucun jeton)"));
+        throw LunaError(Tr("Amazon's registration response was incomplete (no token)."));
     if (registration.cookies.empty())
         registration.cookies = AmazonAuth::RefreshCookies(registration);
     LogRuntimeEvent("auth", "registered", "market=" + market.code +
@@ -228,6 +228,16 @@ DeviceRegistration ParseRegistration(const HttpResponse& response, const AmazonM
     return registration;
 }
 
+const char* PollOutcomeName(DeviceCodePollResult result)
+{
+    switch (result)
+    {
+        case DeviceCodePollResult::Success: return "success";
+        case DeviceCodePollResult::Pending: return "pending";
+        case DeviceCodePollResult::Retry: return "retry";
+        default: return "rejected";
+    }
+}
 
 } // namespace
 
@@ -272,27 +282,54 @@ const std::vector<AmazonMarket>& AmazonMarkets()
     return markets;
 }
 
+const AmazonMarket& DefaultAmazonMarket()
+{
+    for (const auto& market : AmazonMarkets())
+        if (market.code == "com")
+            return market;
+    return AmazonMarkets().front();
+}
+
 const AmazonMarket& FindAmazonMarket(const std::string& code)
 {
     for (const auto& market : AmazonMarkets())
         if (market.code == code)
             return market;
-    return AmazonMarkets().front();
+    return DefaultAmazonMarket();
+}
+
+std::string ResolveMarketCode(const std::string& saved_market, const std::string& preferred_market)
+{
+    for (const auto& market : AmazonMarkets())
+        if (market.code == saved_market)
+            return market.code;
+    for (const auto& market : AmazonMarkets())
+        if (market.code == preferred_market)
+            return market.code;
+    return DefaultAmazonMarket().code;
 }
 
 DeviceRegistration AmazonAuth::SignInWithCode(
     const std::string& market_code,
     const std::function<void(const DeviceCodeChallenge&)>& on_challenge,
-    const std::function<bool()>& is_cancelled)
+    const std::function<bool()>& is_cancelled,
+    const std::function<void(int attempt, int seconds_left)>& on_progress,
+    const std::function<void(int milliseconds)>& sleep_ms)
 {
-    using Clock = std::chrono::steady_clock;
-    const auto started = Clock::now();
+    const auto& market = FindAmazonMarket(market_code);
+    bool cancel_logged = false;
     const auto check_cancelled = [&] {
         if (is_cancelled && is_cancelled())
-            throw LunaError(Tr("Connexion annulée."));
+        {
+            if (!cancel_logged)
+            {
+                cancel_logged = true;
+                LogRuntimeEvent("auth", "device_code_cancelled", "market=" + market.code);
+            }
+            throw LunaError(Tr("Sign-in cancelled."));
+        }
     };
     check_cancelled();
-    const auto& market = FindAmazonMarket(market_code);
     unsigned char random[20];
     RandomBytes(random, sizeof(random));
     const std::string serial = Hex(std::string(reinterpret_cast<const char*>(random), sizeof(random)));
@@ -318,7 +355,7 @@ DeviceRegistration AmazonAuth::SignInWithCode(
                                        headers, serialize(body.get()), 10, 20);
     check_cancelled();
     if (response.status_code != 200)
-        throw LunaError(TrFormat("Enregistrement de l'appareil refusé : {}", {ErrorFrom(response)}));
+        throw LunaError(TrFormat("Amazon did not start the device sign-in: {}. Check the console's connection and try again.", {ErrorFrom(response)}));
     json_error_t error {};
     JsonPtr challenge(json_loads(response.body.c_str(), 0, &error), &json_decref);
     const std::string public_code = Str(challenge.get(), "public_code");
@@ -332,14 +369,26 @@ DeviceRegistration AmazonAuth::SignInWithCode(
             catch (...) { number = 0; }
         }
         if (!std::isfinite(number) || number < 1 || number > maximum)
-            throw LunaError(Tr("Réponse de connexion Amazon incomplète."));
+            throw LunaError(Tr("Amazon's sign-in response was incomplete. Try again."));
         return static_cast<int>(std::ceil(number));
     };
     if (public_code.empty() || private_code.empty())
-        throw LunaError(Tr("Réponse de connexion Amazon incomplète."));
+        throw LunaError(Tr("Amazon's sign-in response was incomplete. Try again."));
     const int lifetime = seconds("expires_in", 3600);
     const int interval = seconds("polling_interval_in_seconds", 60);
-    const auto expires = started + std::chrono::seconds(lifetime);
+    // Wall time is used only to stop polling after the code's lifetime: the
+    // waits themselves are counted in ticks. Journal timestamps prove this
+    // clock advanced during alpha 10's stall, and taking the lower of the two
+    // remaining budgets cannot poll past expiry if one of them is unreliable.
+    const std::time_t wall_started = std::time(nullptr);
+    // Sanitised: the market and the two hosts decide a US/other-country bug, and
+    // neither the public nor the private code belongs in a log. The verify host
+    // deliberately has no scheme: the readable journal is checked for "://" so
+    // a token-bearing URL can never hide in it.
+    LogRuntimeEvent("auth", "codepair_ready",
+                    "market=" + market.code + " api=api.amazon." + market.identity_code +
+                        " verify=www.amazon." + market.identity_code +
+                        "/code expires_s=" + std::to_string(lifetime));
     if (on_challenge)
         on_challenge({public_code, "https://www.amazon." + market.identity_code + "/code", lifetime});
 
@@ -347,26 +396,77 @@ DeviceRegistration AmazonAuth::SignInWithCode(
         "{s:{s:s,s:s},s:s}", "code_pair", "public_code", public_code.c_str(),
         "private_code", private_code.c_str(), "use_global_authentication", "true"), true);
     const std::string payload = serialize(body.get());
-    int delay = interval;
-    while (Clock::now() < expires)
-    {
-        const auto next_poll = std::min(expires, Clock::now() + std::chrono::seconds(delay));
-        while (Clock::now() < next_poll)
-        {
+    // The wait between polls is counted in 100 ms ticks (device_code_pacing):
+    // alpha 10 issued no registration request at all on the console, because
+    // the loop waited for a steady-clock deadline that never arrived. The first
+    // poll happens as soon as the code is on screen, then each Amazon interval.
+    LogRuntimeEvent("auth", "device_code_loop",
+                    "market=" + market.code + " lifetime_s=" + std::to_string(lifetime) +
+                        " interval_s=" + std::to_string(interval) + " first=immediate");
+    // One owner for the wait, its journal line and its once-a-second screen
+    // update; the normal and transport-error paths must behave identically.
+    const auto wait_between_polls = [&](int attempt, int wait, int remaining) {
+        LogRuntimeEvent("auth", "device_code_wait",
+                        "attempt=" + std::to_string(attempt) +
+                            " delay_s=" + std::to_string(wait) +
+                            " remaining_s=" + std::to_string(remaining));
+        if (WaitForPollTicks(wait, is_cancelled, sleep_ms,
+                             [&](int elapsed) {
+                                 if (on_progress)
+                                     on_progress(attempt, std::max(0, remaining - elapsed));
+                             }))
             check_cancelled();
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
+    };
+    int delay = interval;
+    int attempt = 0;
+    int remaining = lifetime;
+    for (;;)
+    {
+        // A challenge callback may already have asked to cancel (Circle on the
+        // code screen), and cancellation must win before any request. The same
+        // holds at expiry: do not spend a request on a code Amazon has retired.
         check_cancelled();
-        if (Clock::now() >= expires)
+        const std::time_t wall_now = std::time(nullptr);
+        if (wall_now > wall_started)
+        {
+            const long long wall_elapsed = wall_now - wall_started;
+            const int wall_remaining = wall_elapsed >= lifetime
+                ? 0
+                : lifetime - static_cast<int>(wall_elapsed);
+            remaining = std::min(remaining, wall_remaining);
+        }
+        if (attempt > 0 && remaining <= 0)
             break;
+        ++attempt;
+        if (on_progress)
+            on_progress(attempt, remaining);
+        LogRuntimeEvent("auth", "device_code_poll_start",
+                        "attempt=" + std::to_string(attempt) +
+                            " remaining_s=" + std::to_string(remaining) +
+                            " host=api.amazon." + market.identity_code);
         HttpResponse poll;
         try
         {
-            poll = http.Request("POST", base + "/auth/register", kMobileUserAgent, headers, payload, 10, 20);
+            // A poll must not freeze the code screen for the old 20 s: a dead
+            // connection is retried with the backoff below, and the shorter
+            // deadline returns control to the cancellation and heartbeat path.
+            poll = http.Request("POST", base + "/auth/register", kMobileUserAgent, headers, payload, 5, 10);
         }
         catch (const std::exception&)
         {
+            // Transport failures used to be silent: the loop retried without a
+            // journal line, so a console log looked like it never polled. The
+            // journal gets the classification, never the exception text, which
+            // is not guaranteed to be free of request data.
+            LogRuntimeEvent("auth", "device_code_poll_error",
+                            "attempt=" + std::to_string(attempt) +
+                                " error=transport");
             check_cancelled();
+            if (remaining <= 0)
+                break;
+            const int wait = std::min(delay, remaining);
+            wait_between_polls(attempt, wait, remaining);
+            remaining -= wait;
             delay = std::min(delay * 2, 60);
             continue;
         }
@@ -378,6 +478,11 @@ DeviceRegistration AmazonAuth::SignInWithCode(
         const std::string code = json_is_string(failure) ? json_string_value(failure) : Str(failure, "code");
         const auto outcome = ClassifyDeviceCodePoll(poll.status_code, code,
                                                     json_is_object(json_object_get(envelope, "success")));
+        LogRuntimeEvent("auth", "device_code_poll",
+                        "attempt=" + std::to_string(attempt) +
+                            " outcome=" + PollOutcomeName(outcome) +
+                            " status=" + std::to_string(poll.status_code) +
+                            " remaining_s=" + std::to_string(remaining));
         if (outcome == DeviceCodePollResult::Success)
         {
             auto registration = ParseRegistration(poll, market, serial);
@@ -389,19 +494,18 @@ DeviceRegistration AmazonAuth::SignInWithCode(
             return registration;
         }
         check_cancelled();
-        if (outcome == DeviceCodePollResult::Pending)
-        {
-            delay = interval;
-            continue;
-        }
-        if (outcome == DeviceCodePollResult::Retry)
-        {
-            delay = std::min(delay * 2, 60);
-            continue;
-        }
-        throw LunaError(TrFormat("Enregistrement de l'appareil refusé : {}", {ErrorFrom(poll)}));
+        if (outcome == DeviceCodePollResult::Rejected)
+            throw LunaError(TrFormat("Amazon rejected the device registration: {}. Try again.", {ErrorFrom(poll)}));
+        delay = outcome == DeviceCodePollResult::Pending ? interval : std::min(delay * 2, 60);
+        if (remaining <= 0)
+            break;
+        const int wait = std::min(delay, remaining);
+        wait_between_polls(attempt, wait, remaining);
+        remaining -= wait;
     }
-    throw LunaError(Tr("Le code de connexion a expiré. Réessaie."));
+    LogRuntimeEvent("auth", "device_code_expired",
+                    "market=" + market.code + " attempts=" + std::to_string(attempt));
+    throw LunaError(Tr("The Amazon sign-in code expired. Try again; if the country is wrong, choose it on the sign-in screen."));
 }
 
 PendingSignIn AmazonAuth::BeginSignIn(const std::string& market_code)
@@ -481,7 +585,7 @@ DeviceRegistration AmazonAuth::Register(const PendingSignIn& pending, const std:
          "x-amzn-identity-auth-domain: api.amazon." + market.identity_code},
         payload);
     if (response.status_code != 200)
-        throw LunaError(TrFormat("Enregistrement de l'appareil refusé : {}", {ErrorFrom(response)}));
+        throw LunaError(TrFormat("Amazon rejected the device registration: {}. Try again.", {ErrorFrom(response)}));
 
     return ParseRegistration(response, market, pending.device_serial);
 }
@@ -505,9 +609,9 @@ std::vector<Cookie> AmazonAuth::RefreshCookies(const DeviceRegistration& registr
          "x-amzn-identity-auth-domain: api.amazon." + market.identity_code},
         body);
     if (response.status_code == 400 || response.status_code == 401)
-        throw SignInRequired(Tr("L'appareil a été déconnecté du compte Amazon"));
+        throw SignInRequired(Tr("Amazon no longer accepts the saved device. Sign in again."));
     if (response.status_code != 200)
-        throw LunaError(TrFormat("Renouvellement de la session impossible : {}", {ErrorFrom(response)}));
+        throw LunaError(TrFormat("Couldn't renew the Amazon session: {}", {ErrorFrom(response)}));
 
     json_error_t error {};
     JsonPtr root(json_loads(response.body.c_str(), 0, &error), &json_decref);
@@ -516,7 +620,7 @@ std::vector<Cookie> AmazonAuth::RefreshCookies(const DeviceRegistration& registr
         domain.c_str());
     auto cookies = ParseCookies(by_domain, domain);
     if (cookies.empty())
-        throw LunaError(Tr("Amazon n'a renvoyé aucun cookie de session"));
+        throw LunaError(Tr("Amazon returned no session cookie. Try again."));
     LogRuntimeEvent("auth", "cookies_refreshed", "count=" + std::to_string(cookies.size()));
     return cookies;
 }

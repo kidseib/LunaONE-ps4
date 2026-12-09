@@ -19,6 +19,10 @@
 #elif defined(_WIN32)
 #include <windows.h>
 #include <iphlpapi.h>
+#elif defined(__ORBIS__)
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <orbis/NetCtl.h>
 #elif defined(__SWITCH__)
 #include <unistd.h>
 #include <netdb.h>
@@ -101,6 +105,16 @@ int ports_get_host_addr(Address* addr, const char* iface_prefix) {
     }
   }
   free(adapters);
+#elif defined(__ORBIS__)
+  (void)iface_prefix;
+  OrbisNetCtlInfo info = {0};
+  if (addr->family == AF_INET &&
+      sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) == 0 &&
+      inet_pton(AF_INET, info.ip_address, &addr->sin.sin_addr) == 1 &&
+      addr->sin.sin_addr.s_addr != htonl(INADDR_ANY)) {
+    addr->sin.sin_len = sizeof(addr->sin);
+    ret = 1;
+  }
 #elif defined(__SWITCH__)
   uint32_t ip = gethostid();
   if (ip != 0 && addr->family == AF_INET) {

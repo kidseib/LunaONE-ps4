@@ -6,6 +6,7 @@
 
 #include "core/source_origin.hpp"
 #include "core/i18n.hpp"
+#include "core/playback_stage.hpp"
 #include "core/runtime_journal.hpp"
 #include "input/luna_client_messages.hpp"
 #include "luna/luna_sdp.hpp"
@@ -24,6 +25,7 @@
 #include <chrono>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -135,6 +137,51 @@ class RealtimeNetworkThread
 #endif
 };
 
+// Names one step of the media worker before it runs. Start() returns as soon as
+// the thread is spawned, so the console's `start` stage marker is gone long
+// before any of this work begins: without these, a native fault in libpeer's
+// threads or in the session requests left no stage on disk at all. The name is
+// written to playback-stage.txt on the console (read back by the next boot) and
+// to the journal everywhere.
+class SessionStage
+{
+  public:
+    explicit SessionStage(const char* stage) : stage_(stage)
+    {
+#ifdef __ORBIS__
+        const bool owned = MarkPlaybackStageUnlessDecoder(stage_);
+        std::string line = std::string("stage=") + stage_ + " phase=begin";
+        if (!owned)
+            line += " owner=" + PlaybackStageOwner();
+        LogRuntimeEvent("luna", "session_stage", line);
+#else
+        LogRuntimeEvent("luna", "session_stage", std::string("stage=") + stage_ + " phase=begin");
+#endif
+    }
+
+    ~SessionStage()
+    {
+#ifdef __ORBIS__
+        // Only when the marker still names this step: the decoder holds its own
+        // first-decode marker past this stage, and that claim must survive.
+        ClearPlaybackStageIf(stage_);
+#endif
+        try
+        {
+            LogRuntimeEvent("luna", "session_stage", std::string("stage=") + stage_ + " phase=end");
+        }
+        catch (...)
+        {
+        }
+    }
+
+    SessionStage(const SessionStage&) = delete;
+    SessionStage& operator=(const SessionStage&) = delete;
+
+  private:
+    std::string stage_;
+};
+
 } // namespace
 
 struct LunaStreamSession::Connection
@@ -174,6 +221,10 @@ struct LunaStreamSession::Connection
         try
         {
             const auto* bytes = reinterpret_cast<const std::uint8_t*>(data);
+#ifdef __ORBIS__
+            LogRuntimeEvent("ps4", "server_message", "channel=" + std::to_string(sid) +
+                " bytes=" + std::to_string(size) + " field=" + std::to_string(input::ServerMessageField(bytes, size)));
+#else
             std::string hex;
             for (std::size_t i = 0; i < std::min<std::size_t>(size, 96); ++i)
             {
@@ -183,6 +234,7 @@ struct LunaStreamSession::Connection
             }
             LogRuntimeEvent("luna", "server_message", "sid=" + std::to_string(sid) + " size=" + std::to_string(size) +
                 " field=" + std::to_string(input::ServerMessageField(bytes, size)) + " hex=" + hex);
+#endif
         }
         catch (...)
         {
@@ -209,6 +261,9 @@ struct LunaStreamSession::Connection
         auto& self = *static_cast<Connection*>(userdata);
         if (!packet || !packet->data || packet->size == 0)
             return;
+#ifdef __ORBIS__
+        const bool first_video_packet = self.last_video == Clock::time_point {};
+#endif
         self.owner.received_bytes_.fetch_add(packet->size, std::memory_order_relaxed);
         self.owner.video_units_.fetch_add(1, std::memory_order_relaxed);
         self.last_media = Clock::now();
@@ -228,6 +283,16 @@ struct LunaStreamSession::Connection
 
         try
         {
+#ifdef __ORBIS__
+            // The picture that starts a session can arrive in the same loop
+            // iteration that completes the transport, before Stream() sees the
+            // state. Releasing the handshake marker here lets the decoder's
+            // first decode claim the marker, which is the crash that selects
+            // software decoding; without this the claim fails and a native
+            // fault in that first decode is blamed on the session instead.
+            if (first_video_packet)
+                ClearPlaybackStageIf("session_media");
+#endif
             if (self.owner.callbacks_.video &&
                 !self.owner.callbacks_.video({packet->data, packet->size}, packet->timestamp))
                 self.awaiting_keyframe = self.needs_keyframe = true;
@@ -339,8 +404,14 @@ struct LunaStreamSession::Connection
 };
 
 LunaStreamSession::LunaStreamSession(const luna::LunaClient& client, luna::Game game, Callbacks callbacks)
+    : LunaStreamSession(client, std::move(game), std::move(callbacks), LoadPlaybackPreferences())
+{
+}
+
+LunaStreamSession::LunaStreamSession(const luna::LunaClient& client, luna::Game game, Callbacks callbacks,
+                                     PlaybackPreferences preferences)
     : client_(client), game_(std::move(game)), callbacks_(std::move(callbacks)),
-      preferences_(ResolvedPlaybackPreferences(LoadPlaybackPreferences())), display_(PlaybackDisplay(preferences_))
+      preferences_(ResolvedPlaybackPreferences(preferences)), display_(PlaybackDisplay(preferences_))
 {
     display_.dynamic_downsampling = kDynamicDownsampling;
 }
@@ -421,22 +492,39 @@ void LunaStreamSession::Run()
 {
     try
     {
-        LogRuntimeEvent("luna", "controller_options",
-                        std::string("swap_ab=") + (preferences_.swap_ab ? "1" : "0") +
-                            " swap_xy=" + (preferences_.swap_xy ? "1" : "0") +
-                            " invert_left_y=" + (preferences_.invert_left_y ? "1" : "0"));
-        Report("Checking Luna launch eligibility");
-        if (client_.IsPinChallengeRequired())
-            throw std::runtime_error("Luna requires a parental PIN for this game.");
-        if (game_.play_token.empty() || game_.game_id.empty())
-            game_ = client_.FetchGameDetail(game_);
-        if (game_.game_id.empty() || game_.play_token.empty())
-            throw std::runtime_error("Luna did not provide permission to launch this game.");
+        {
+            // The worker's own entry: Alpha 11 died on this thread with nothing
+            // after the last app-thread line, so from here every step that can
+            // kill the process is named before it runs.
+            SessionStage worker_stage("session_worker");
+            LogRuntimeEvent("luna", "controller_options",
+                            std::string("swap_ab=") + (preferences_.swap_ab ? "1" : "0") +
+                                " swap_xy=" + (preferences_.swap_xy ? "1" : "0") +
+                                " invert_left_y=" + (preferences_.invert_left_y ? "1" : "0"));
+            Report("Checking Luna launch eligibility");
+        }
+        {
+            // The launch request and the HTTPS call behind it: the same native
+            // client that once reported 75 s as 11 ms, on this thread.
+            SessionStage eligibility_stage("session_eligibility");
+            if (client_.IsPinChallengeRequired())
+                throw std::runtime_error("Luna requires a parental PIN for this game.");
+            if (game_.play_token.empty() || game_.game_id.empty())
+                game_ = client_.FetchGameDetail(game_);
+            if (game_.game_id.empty() || game_.play_token.empty())
+                throw std::runtime_error("Luna did not provide permission to launch this game.");
+        }
         if (!stop_.load())
         {
             const RealtimeNetworkThread realtime;
-            Connection connection(*this);
-            Stream(connection);
+            // libpeer creates its own threads and sockets in this constructor;
+            // a fault there used to collapse into one opaque `start`.
+            std::unique_ptr<Connection> connection;
+            {
+                SessionStage transport_stage("session_transport");
+                connection = std::make_unique<Connection>(*this);
+            }
+            Stream(*connection);
         }
     }
     catch (const std::exception& ex)
@@ -457,14 +545,25 @@ void LunaStreamSession::Stream(Connection& connection)
 {
     const auto peer = connection.peer;
     Report("Preparing WebRTC and measuring Luna regions");
-    const auto regions = client_.MeasureRegions();
+    // Every step from here to the first picture is now bracketed on disk as well
+    // as in the journal, so a native fault in libpeer or in a session request
+    // names its call instead of landing on the coarse `start` stage.
+    const auto regions = [&]
+    {
+        SessionStage stage("session_regions");
+        return client_.MeasureRegions();
+    }();
     if (!regions.empty() && regions.front().latency_ms >= 0)
         Report("Nearest Luna region " + regions.front().region + ", TCP " +
                std::to_string(regions.front().latency_ms) + " ms");
     if (stop_.load())
         return;
 
-    const char* local_sdp = peer_connection_create_offer(peer);
+    const char* local_sdp = [&]
+    {
+        SessionStage stage("session_sdp");
+        return peer_connection_create_offer(peer);
+    }();
     const auto local = luna::ParseLocalTransport(local_sdp ? local_sdp : "");
     if (local.ice_pwd.empty() || local.fingerprint.empty() || local.candidates.empty())
         throw std::runtime_error("Could not gather a complete local WebRTC offer.");
@@ -484,65 +583,77 @@ void LunaStreamSession::Stream(Connection& connection)
     // Maximum quality asks for the best encoder profile Luna offers; with the
     // standard one the encoder stays near 6 Mbit/s in fast scenes.
     const bool best = preferences_.priority == PlaybackPriority::Maximum;
-    try
-    {
-        pending_job_id_ = client_.CreateGameSessionJob(game_, offer, input::LunaInputEncoder::RequestedChannels(),
-                                                       regions, preferences_.region, best ? "BEST" : "STANDARD");
-    }
-    catch (const luna::LunaError& error)
-    {
-        if (!best || stop_.load())
-            throw;
-        LogRuntimeEvent("luna", "data_usage_refused", std::string("value=BEST ultra=") + (ultra ? "1" : "0") +
-                                                          " error=" + error.what());
-        pending_job_id_ = client_.CreateGameSessionJob(game_, offer, input::LunaInputEncoder::RequestedChannels(),
-                                                       regions, preferences_.region, "STANDARD");
-    }
-    auto job_deadline = Clock::now() + 15min;
     luna::SessionJob job;
-    auto delay = 1500ms;
-    while (Wait(delay))
     {
-        job = client_.GetGameSessionJob(pending_job_id_);
-        if (job.status != luna::SessionJobStatus::Pending)
+        // A sequence of HTTPS requests whose deadlines are now measured by the
+        // repaired clock; named separately because a stall here is what a
+        // frozen clock looked like on Alpha 11's console.
+        SessionStage stage("session_provision");
+        try
         {
-            pending_job_id_.clear();
-            session_id_ = job.session_id;
-            break;
+            pending_job_id_ = client_.CreateGameSessionJob(game_, offer, input::LunaInputEncoder::RequestedChannels(),
+                                                           regions, preferences_.region, best ? "BEST" : "STANDARD");
         }
-        if (Clock::now() > job_deadline)
-            throw std::runtime_error("Luna session provisioning timed out.");
-        if (job.position_in_line > 0)
-            Report("Luna queue position " + std::to_string(job.position_in_line));
-        delay = std::chrono::milliseconds(std::clamp(job.retry_after_ms, 500, 5000));
+        catch (const luna::LunaError& error)
+        {
+            if (!best || stop_.load())
+                throw;
+            LogRuntimeEvent("luna", "data_usage_refused", std::string("value=BEST ultra=") + (ultra ? "1" : "0") +
+                                                              " error=" + error.what());
+            pending_job_id_ = client_.CreateGameSessionJob(game_, offer, input::LunaInputEncoder::RequestedChannels(),
+                                                           regions, preferences_.region, "STANDARD");
+        }
+        auto job_deadline = Clock::now() + 15min;
+        auto delay = 1500ms;
+        while (Wait(delay))
+        {
+            job = client_.GetGameSessionJob(pending_job_id_);
+            if (job.status != luna::SessionJobStatus::Pending)
+            {
+                pending_job_id_.clear();
+                session_id_ = job.session_id;
+                break;
+            }
+            if (Clock::now() > job_deadline)
+                throw std::runtime_error("Luna session provisioning timed out.");
+            if (job.position_in_line > 0)
+                Report("Luna queue position " + std::to_string(job.position_in_line));
+            delay = std::chrono::milliseconds(std::clamp(job.retry_after_ms, 500, 5000));
+        }
+        if (stop_.load())
+            return;
+        if (job.status == luna::SessionJobStatus::Failed)
+            throw std::runtime_error("Luna declined the session: " + job.error);
     }
-    if (stop_.load())
-        return;
-    if (job.status == luna::SessionJobStatus::Failed)
-        throw std::runtime_error("Luna declined the session: " + job.error);
 
-    const auto answer = luna::NormalizeLunaAnswer(job.answer_sdp);
-    // The video line and codec names of the answer, without addresses or keys.
     {
-        std::string video;
-        std::istringstream lines(answer);
-        for (std::string line; std::getline(lines, line);)
+        // Validating the answer and handing it to libpeer starts DTLS and the
+        // media transport on its own threads: the last startup step before
+        // frames, and the one most likely to fail inside native code.
+        SessionStage stage("session_answer");
+        const auto answer = luna::NormalizeLunaAnswer(job.answer_sdp);
+        // The video line and codec names of the answer, without addresses or keys.
         {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.starts_with("m=video ") || (line.starts_with("a=rtpmap:") && line.find("/90000") != std::string::npos))
-                video += (video.empty() ? "" : " | ") + line;
+            std::string video;
+            std::istringstream lines(answer);
+            for (std::string line; std::getline(lines, line);)
+            {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.starts_with("m=video ") || (line.starts_with("a=rtpmap:") && line.find("/90000") != std::string::npos))
+                    video += (video.empty() ? "" : " | ") + line;
+            }
+            LogRuntimeEvent("luna", "video_answer", video.empty() ? std::string("none") : video);
         }
-        LogRuntimeEvent("luna", "video_answer", video.empty() ? std::string("none") : video);
+        ValidateAnswer(answer, offered_fallback_);
+        LogRuntimeEvent("luna", "video_codec", "payload=" + std::to_string(luna::AnsweredH264PayloadType(answer)) +
+            " profile_level_id=" + AnsweredH264Profile(answer) + " fallback_offered=" + (offered_fallback_ ? "yes" : "no"));
+        peer_connection_set_remote_description(peer, answer.c_str(), SDP_TYPE_ANSWER);
+        peer_connection_set_receive_bitrate(peer, display_.max_bitrate, display_.start_bitrate,
+            preferences_.priority == PlaybackPriority::Stable ? RECEIVE_BITRATE_STABLE :
+            preferences_.priority == PlaybackPriority::Maximum ? RECEIVE_BITRATE_MAXIMUM : RECEIVE_BITRATE_AUTOMATIC);
+        LogRuntimeEvent("luna", "stream_transport", "region=" + job.region + " routing=" + job.routing);
+        Report("Connecting to Luna over WebRTC in " + job.region);
     }
-    ValidateAnswer(answer, offered_fallback_);
-    LogRuntimeEvent("luna", "video_codec", "payload=" + std::to_string(luna::AnsweredH264PayloadType(answer)) +
-        " profile_level_id=" + AnsweredH264Profile(answer) + " fallback_offered=" + (offered_fallback_ ? "yes" : "no"));
-    peer_connection_set_remote_description(peer, answer.c_str(), SDP_TYPE_ANSWER);
-    peer_connection_set_receive_bitrate(peer, display_.max_bitrate, display_.start_bitrate,
-        preferences_.priority == PlaybackPriority::Stable ? RECEIVE_BITRATE_STABLE :
-        preferences_.priority == PlaybackPriority::Maximum ? RECEIVE_BITRATE_MAXIMUM : RECEIVE_BITRATE_AUTOMATIC);
-    LogRuntimeEvent("luna", "stream_transport", "region=" + job.region + " routing=" + job.routing);
-    Report("Connecting to Luna over WebRTC in " + job.region);
 
     input::LunaInputEncoder encoder;
     input::GamepadState previous;
@@ -595,6 +706,11 @@ void LunaStreamSession::Stream(Connection& connection)
     auto completed_at = Clock::time_point {};
     auto last_state = PEER_CONNECTION_NEW;
     connection.last_media = Clock::now();
+    // Until the transport completes, a fault still belongs to startup. The
+    // marker is released at completion, so a later failure is a streaming
+    // failure, not a startup one.
+    std::optional<SessionStage> media_stage;
+    media_stage.emplace("session_media");
     while (!stop_.load())
     {
         const auto batch_start = Clock::now();
@@ -621,6 +737,10 @@ void LunaStreamSession::Stream(Connection& connection)
             if (state == PEER_CONNECTION_COMPLETED)
                 completed_at = now;
             Report("WebRTC " + std::string(peer_connection_state_to_string(state)));
+            // After the report, so the journal shows the state line before the
+            // stage end, which is the order the console checklist reads.
+            if (state == PEER_CONNECTION_COMPLETED)
+                media_stage.reset();
         }
         if (state == PEER_CONNECTION_FAILED || state == PEER_CONNECTION_CLOSED ||
             state == PEER_CONNECTION_DISCONNECTED || now - connection.last_media > 35s)

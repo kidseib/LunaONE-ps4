@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <iterator>
-#include <ranges>
 
 namespace lunanx::ui
 {
@@ -15,9 +14,11 @@ namespace
 {
 std::vector<luna::Game> TopGames(const std::vector<luna::Shelf>& shelves)
 {
-    auto ranking = std::ranges::find(shelves, "RANKINGS_ROW", &luna::Shelf::row_type);
+    auto ranking = std::find_if(shelves.begin(), shelves.end(), [](const auto& shelf) {
+        return shelf.row_type == "RANKINGS_ROW";
+    });
     if (ranking == shelves.end())
-        ranking = std::ranges::find_if(shelves, [](const auto& shelf) {
+        ranking = std::find_if(shelves.begin(), shelves.end(), [](const auto& shelf) {
             return luna::NormalizedGameTitle(shelf.title).find("top") != std::string::npos;
         });
     std::vector<luna::Game> top;
@@ -45,7 +46,8 @@ LibraryGamePresentation PresentLibraryGame(const luna::Game& game, luna::Account
         presentation.metadata += value;
     };
     append(game.publisher);
-    for (const auto& genre : game.genres | std::views::take(2)) append(genre);
+    for (std::size_t i = 0; i < std::min<std::size_t>(2, game.genres.size()); ++i)
+        append(game.genres[i]);
     append(game.age_rating);
     presentation.locked = !luna::IsIncludedInPlan(game, plan);
     presentation.included = !game.premium_only && plan != luna::AccountPlan::Unknown;
@@ -81,16 +83,17 @@ std::vector<luna::Game> LibraryGames(LibrarySection section, const std::vector<l
     if (section == LibrarySection::Premium)
     {
         std::vector<luna::Game> premium;
-        std::ranges::copy_if(catalog, std::back_inserter(premium), &luna::Game::premium_only);
+        std::copy_if(catalog.begin(), catalog.end(), std::back_inserter(premium),
+                     [](const auto& game) { return game.premium_only; });
         return premium;
     }
     // Every game of the catalog: those the plan includes first, then the
     // others, shown locked, so that the count matches Luna's.
     auto ordered = catalog;
-    std::ranges::stable_partition(ordered, [plan](const auto& game) { return luna::IsIncludedInPlan(game, plan); });
+    std::stable_partition(ordered.begin(), ordered.end(), [plan](const auto& game) { return luna::IsIncludedInPlan(game, plan); });
     if (const auto featured = FeaturedGame(shelves))
     {
-        auto found = std::ranges::find_if(ordered, [&](const auto& game) {
+        auto found = std::find_if(ordered.begin(), ordered.end(), [&](const auto& game) {
             return (!featured->asin.empty() && game.asin == featured->asin) ||
                    luna::NormalizedGameTitle(game.title) == luna::NormalizedGameTitle(featured->title);
         });

@@ -14,6 +14,11 @@ inline DeviceCodePollResult ClassifyDeviceCodePoll(long status, std::string_view
 {
     if (status == 200 && has_success)
         return DeviceCodePollResult::Success;
+    // The device-authorization endpoint can ask a too-early client to slow
+    // down. That is a retry with a longer delay, not a refusal: treating it as
+    // Rejected would abort a valid sign-in on the first poll.
+    if (error == "slow_down" || error == "SlowDown" || error == "SLOW_DOWN")
+        return DeviceCodePollResult::Retry;
     if (status == 401 && (error == "Unauthorized" || error == "unauthorized"))
         return DeviceCodePollResult::Pending;
     if (status == 429 || (status >= 500 && status <= 599))

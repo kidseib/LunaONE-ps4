@@ -7,6 +7,10 @@ LUNANX_SOURCE_ORIGIN(u48d4781612355cd4f4c6, "48d4781612355cd4f4c6")
 
 #include "runtime_journal.hpp"
 
+#ifdef __ORBIS__
+#include "core/native_https.hpp"
+#endif
+
 #include <curl/curl.h>
 
 #include <array>
@@ -14,22 +18,113 @@ LUNANX_SOURCE_ORIGIN(u48d4781612355cd4f4c6, "48d4781612355cd4f4c6")
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <cstdio>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+
+#ifdef __ORBIS__
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace lunanx
 {
 namespace
 {
 
-void ConfigureTls(CURL* curl)
+#ifdef __ORBIS__
+// Media downloads are buffered in memory on the console, so the transport is
+// given an explicit bound: the clips fetched here are a few megabytes, and a
+// hostile or mistaken URL must not be able to exhaust the heap.
+constexpr std::size_t kNativeDownloadLimit = 128u << 20;
+
+// libcurl's informational trace is the only view of where setup fails on the
+// console. Only CURLINFO_TEXT lines reach the journal: headers, bodies and
+// cookies are never passed to it.
+int TraceText(CURL*, curl_infotype type, char* data, size_t size, void*)
+{
+    if (type != CURLINFO_TEXT || !data || size == 0)
+        return 0;
+    std::string text(data, size);
+    while (!text.empty() && (text.back() == '\0' || text.back() == '\n' || text.back() == '\r'))
+        text.pop_back();
+    // libcurl prints full URLs when it follows a redirect; they can carry
+    // signed query parameters, so the line is replaced before it is logged.
+    if (text.find("://") != std::string::npos)
+        text = "url_redacted";
+    for (char& character : text)
+        if (character == '\r' || character == '\n')
+            character = ' ';
+    if (text.size() > 200)
+        text.resize(200);
+    LogRuntimeEvent("ps4", "curl_text", text);
+    return 0;
+}
+
+void SetOption(CURL* curl, CURLoption option, long value, const char* name)
+{
+    const CURLcode result = curl_easy_setopt(curl, option, value);
+    if (result != CURLE_OK)
+        LogRuntimeEvent("ps4", "curl_setopt_failed",
+            "option=" + std::string(name) + " code=" + std::to_string(result));
+}
+
+void SetOption(CURL* curl, CURLoption option, const char* value, const char* name)
+{
+    const CURLcode result = curl_easy_setopt(curl, option, value);
+    if (result != CURLE_OK)
+        LogRuntimeEvent("ps4", "curl_setopt_failed",
+            "option=" + std::string(name) + " code=" + std::to_string(result));
+}
+
+// The package ships a reduced CA bundle. A missing or unreadable file is the
+// difference between a trust failure and a silent one.
+void ProbeCaBundle()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        constexpr const char* path = "/app0/cacert.pem";
+        const int descriptor = ::open(path, O_RDONLY);
+        long long size = -1;
+        if (descriptor >= 0)
+        {
+            const auto end = ::lseek(descriptor, 0, SEEK_END);
+            if (end >= 0)
+                size = static_cast<long long>(end);
+            ::close(descriptor);
+        }
+        LogRuntimeEvent("ps4", "ca_bundle",
+            "path=" + std::string(path) +
+            " open=" + (descriptor >= 0 ? "ok" : "fail") +
+            " size=" + std::to_string(size));
+    });
+}
+#endif
+
+void ConfigureTls(CURL* curl, bool trace)
 {
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
 #if defined(_WIN32) && defined(CURLSSLOPT_NATIVE_CA)
     curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#elif defined(__ORBIS__)
+    SetOption(curl, CURLOPT_CAINFO, "/app0/cacert.pem", "CAINFO");
+    SetOption(curl, CURLOPT_PROTOCOLS_STR, "https", "PROTOCOLS_STR");
+    SetOption(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https", "REDIR_PROTOCOLS_STR");
+    SetOption(curl, CURLOPT_NOSIGNAL, 1L, "NOSIGNAL");
+    // The trace is a setup aid for the requests we journal. Artwork and session
+    // polls run during a stream: tracing them would fsync a line per curl
+    // message onto the USB stick and stall the media thread.
+    if (trace)
+    {
+        curl_easy_setopt(curl, CURLOPT_DEBUGFUNCTION, &TraceText);
+        SetOption(curl, CURLOPT_VERBOSE, 1L, "VERBOSE");
+    }
+    ProbeCaBundle();
+#else
+    (void)trace;
 #endif
 }
 
@@ -110,9 +205,55 @@ HttpResponse HttpClient::Request(
     const bool journal_request = !artwork_request && !session_poll_request;
     const auto started_at = std::chrono::steady_clock::now();
     const std::string safe_url = SanitizeRuntimeUrl(url);
+    // Journal detail must stay scheme-free: VerifyReadableRuntimeLog rejects
+    // the readable copy if it contains "://" at all. The message still uses
+    // safe_url so a person sees the full endpoint.
+    const std::string journal_url = SanitizeRuntimeEndpoint(url);
     const std::uint64_t operation_id = journal_request
-        ? BeginRuntimeOperation("http", method, "url=" + safe_url)
+        ? BeginRuntimeOperation("http", method, "url=" + journal_url)
         : 0;
+
+#ifdef __ORBIS__
+    // Alpha 8 hardware evidence: `curl_multi_init()` returns null and every
+    // curl transfer fails with 27 in 0 ms, while the native transport answered
+    // the real `create/codepair` request (status 200) with certificate and
+    // host-name verification on. On the console the native transport is
+    // therefore the transport: libcurl is not invoked at all, so a broken
+    // legacy path cannot add delay, duplicate a request or mask a working one.
+    // The curl code below stays for desktop builds and for a future curl fix.
+    if (NativeHttpsAvailable())
+    {
+        const auto native = NativeHttpRequest(
+            method, url, user_agent, headers, body, timeout_seconds);
+        if (!native.ok)
+        {
+            const std::string detail =
+                std::string("transport=native") + " url=" + journal_url +
+                " error=" + native.error +
+                " elapsed_ms=" + std::to_string(native.elapsed_ms);
+            if (journal_request)
+                EndRuntimeOperation(operation_id, "http", method, "error", detail);
+            else if (artwork_request)
+                LogRuntimeEvent("http", "artwork_error", detail);
+            else
+                LogRuntimeEvent("http", "session_poll_error", detail);
+            throw std::runtime_error(
+                "HTTP " + method + " failed for " + safe_url + ": " + native.error);
+        }
+        if (journal_request)
+            EndRuntimeOperation(
+                operation_id, "http", method, "ok",
+                std::string("transport=native") + " url=" + journal_url +
+                    " status=" + std::to_string(native.status) +
+                    " bytes=" + std::to_string(native.bytes) +
+                    " tls=" + std::to_string(native.verify) +
+                    " elapsed_ms=" + std::to_string(native.elapsed_ms));
+        return HttpResponse{
+            static_cast<long>(native.status),
+            std::move(native.body),
+            std::move(native.error_type)};
+    }
+#endif
 
     CURL* raw = curl_easy_init();
     if (!raw)
@@ -140,8 +281,13 @@ HttpResponse HttpClient::Request(
     curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, user_agent.c_str());
     curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 1L);
+#ifdef __ORBIS__
+    SetOption(curl.get(), CURLOPT_CONNECTTIMEOUT, connect_timeout_seconds, "CONNECTTIMEOUT");
+    SetOption(curl.get(), CURLOPT_TIMEOUT, timeout_seconds, "TIMEOUT");
+#else
     curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, connect_timeout_seconds);
     curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, timeout_seconds);
+#endif
     curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, WriteBody);
     curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &response_body);
 #ifdef __APPLE__
@@ -150,7 +296,7 @@ HttpResponse HttpClient::Request(
     curl_easy_setopt(curl.get(), CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 #endif
     curl_easy_setopt(curl.get(), CURLOPT_ACCEPT_ENCODING, "");
-    ConfigureTls(curl.get());
+    ConfigureTls(curl.get(), journal_request);
     curl_easy_setopt(curl.get(), CURLOPT_ERRORBUFFER, error_buffer.data());
 
     if (header_list)
@@ -181,14 +327,26 @@ HttpResponse HttpClient::Request(
         char* primary_ip = nullptr;
         curl_easy_getinfo(curl.get(), CURLINFO_SSL_VERIFYRESULT, &verify_result);
         curl_easy_getinfo(curl.get(), CURLINFO_PRIMARY_IP, &primary_ip);
+#ifdef __ORBIS__
+        long socket_error = 0;
+        curl_easy_getinfo(curl.get(), CURLINFO_OS_ERRNO, &socket_error);
+        LogRuntimeEvent("ps4", "https_request_failed", "curl=" + std::to_string(result) +
+            " verify=" + std::to_string(verify_result) + " socket=" + std::to_string(socket_error));
+#endif
         std::ostringstream detail;
-        detail << "url=" << safe_url
+        detail << "url=" << journal_url
                << " curl_code=" << static_cast<int>(result)
                << " curl_error=" << curl_easy_strerror(result)
                << " ssl_verify=" << verify_result
                << " elapsed_ms=" << elapsed_ms;
         if (error_buffer[0] != '\0')
-            detail << " backend_error=" << error_buffer.data();
+        {
+            // libcurl's error text can repeat the full URL, query included.
+            std::string backend = error_buffer.data();
+            if (backend.find("://") != std::string::npos)
+                backend = "url_redacted";
+            detail << " backend_error=" << backend;
+        }
         if (primary_ip && *primary_ip)
             detail << " primary_ip=" << primary_ip;
 
@@ -205,11 +363,16 @@ HttpResponse HttpClient::Request(
 
     long status_code = 0;
     curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status_code);
+#ifdef __ORBIS__
+    if (journal_request || status_code >= 400)
+        LogRuntimeEvent("ps4", "https_response", "status=" + std::to_string(status_code) +
+            " elapsed_ms=" + std::to_string(elapsed_ms));
+#endif
     if (journal_request)
     {
         EndRuntimeOperation(
             operation_id, "http", method, "ok",
-            "url=" + safe_url +
+            "url=" + journal_url +
             " status=" + std::to_string(status_code) +
             " bytes=" + std::to_string(response_body.size()) +
             " elapsed_ms=" + std::to_string(elapsed_ms));
@@ -251,6 +414,44 @@ void HttpClient::DownloadToFile(
     const std::function<void(long long, long long)>& on_progress,
     const std::function<bool()>& is_cancelled) const
 {
+#ifdef __ORBIS__
+    // The console's curl cannot make a request, so the download uses the same
+    // native transport as every other PS4 request: bounded body, cancel check
+    // before the write and no file left behind on failure.
+    if (NativeHttpsAvailable())
+    {
+        if (is_cancelled && is_cancelled())
+            throw std::runtime_error("Advertisement download cancelled");
+        const auto native = NativeHttpRequest(
+            "GET", url, user_agent, headers, {}, 120, "/app0/cacert.pem",
+            kNativeDownloadLimit);
+        if (!native.ok || native.status < 200 || native.status >= 300)
+            throw std::runtime_error(
+                "Advertisement download failed (HTTP " +
+                std::to_string(native.status) + "): " +
+                (native.error.empty() ? "status" : native.error));
+        if (on_progress)
+            on_progress(0, static_cast<long long>(native.bytes));
+        FILE* native_file = std::fopen(destination.c_str(), "wb");
+        if (!native_file)
+            throw std::runtime_error("Could not create the advertisement media file");
+        const std::size_t written =
+            std::fwrite(native.body.data(), 1, native.body.size(), native_file);
+        std::fclose(native_file);
+        if (written != native.body.size() || (is_cancelled && is_cancelled()))
+        {
+            std::remove(destination.c_str());
+            if (is_cancelled && is_cancelled())
+                throw std::runtime_error("Advertisement download cancelled");
+            throw std::runtime_error("Advertisement download was incomplete");
+        }
+        if (on_progress)
+            on_progress(static_cast<long long>(native.bytes),
+                        static_cast<long long>(native.bytes));
+        return;
+    }
+#endif
+
     FILE* output = std::fopen(destination.c_str(), "wb");
     if (!output)
         throw std::runtime_error("Could not create the advertisement media file");
@@ -279,7 +480,7 @@ void HttpClient::DownloadToFile(
     curl_easy_setopt(curl.get(), CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 #endif
     curl_easy_setopt(curl.get(), CURLOPT_ACCEPT_ENCODING, "");
-    ConfigureTls(curl.get());
+    ConfigureTls(curl.get(), false);
     curl_easy_setopt(curl.get(), CURLOPT_ERRORBUFFER, error_buffer.data());
     curl_easy_setopt(curl.get(), CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, DownloadProgress);
@@ -309,6 +510,12 @@ int HttpClient::MeasureTcpHandshakeLatencyMs(
     const std::string& url,
     long timeout_ms) const noexcept
 {
+#ifdef __ORBIS__
+    // A measured TCP connect on the native transport, which is what the
+    // console actually uses. No TLS and no request, so the value is one RTT.
+    if (NativeHttpsAvailable())
+        return NativeTcpLatencyMs(url, timeout_ms);
+#endif
     CURL* raw = curl_easy_init();
     if (!raw)
         return -1;
@@ -320,7 +527,7 @@ int HttpClient::MeasureTcpHandshakeLatencyMs(
     curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout_ms);
     curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl.get(), CURLOPT_FRESH_CONNECT, 1L);
-    ConfigureTls(curl.get());
+    ConfigureTls(curl.get(), false);
 
     if (curl_easy_perform(curl.get()) != CURLE_OK)
         return -1;

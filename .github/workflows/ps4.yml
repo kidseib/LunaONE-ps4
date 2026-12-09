@@ -1,0 +1,167 @@
+name: PS4
+
+on:
+  push:
+    branches: [ps4-port]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ps4-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ libcurl4-openssl-dev
+      - name: Configure
+        run: >
+          cmake -S . -B build/host -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DLUNACORE_BUILD_LINUX_APP=OFF
+          -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build/host -j"$(nproc)"
+      - name: Test
+        run: ctest --test-dir build/host --output-on-failure
+
+  ps4:
+    needs: host-tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      # The LLVM archive unpacks to 7 GB; the runner image ships several GB of
+      # SDKs this job never uses, and the build needs the room.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential python3-pip ninja-build curl xz-utils bzip2 \
+            ca-certificates imagemagick libtinfo5
+          # PkgTool.Core is a .NET Core build that needs libssl.so.1.1, which
+          # Ubuntu 22.04 does not ship. The focal pool keeps the package; the
+          # checksum is pinned so a changed archive fails the job.
+          curl --fail --location --silent --show-error \
+            "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb" \
+            --output /tmp/libssl1.1.deb
+          echo "7cf39d70a639017d1dd7c8d36daa2258063608688e449fddf40ffdd46f992a78  /tmp/libssl1.1.deb" | sha256sum --check
+          sudo dpkg --force-depends -i /tmp/libssl1.1.deb
+          python3 -m pip install --upgrade "cmake==3.31.6" "ninja==1.11.1.4"
+      - name: Fetch and verify the pinned toolchain
+        run: bash app/ps4/ci-build.sh tools build/ci
+      - name: Build the HTTPS and video dependencies
+        run: bash app/ps4/ci-build.sh deps build/ci
+      # Each stage keeps its own log and publishes the error lines as a check
+      # annotation, because a job log's tail is not otherwise reachable.
+      - name: Cross-compile
+        id: compile
+        run: |
+          set -o pipefail
+          bash app/ps4/ci-build.sh build build/ci 2>&1 | tee build/ci/compile.log
+      - name: Report a cross-compile failure
+        if: failure() && steps.compile.outcome == 'failure'
+        run: |
+          body="$(grep -m 10 -E 'error:' build/ci/compile.log | tr '\n' '|' | cut -c1-1200)"
+          if [ -z "$body" ]; then
+            body="$(tail -c 1200 build/ci/compile.log | tr '\n' '|')"
+          fi
+          echo "::error title=Cross-compile failed::${body}"
+          cmd="$(ninja -C build/ci/ps4 -t commands \
+            CMakeFiles/lunaone_peer.dir/third_party/libpeer/src/dtls_srtp.c.o \
+            2>/dev/null | tail -1 | cut -c1-900)"
+          echo "::warning title=libpeer compile command::${cmd}"
+      - name: Package, validate and checksum
+        id: package
+        run: |
+          set -o pipefail
+          bash app/ps4/ci-build.sh package build/ci 2>&1 | tee build/ci/package.log
+      - name: Report a packaging failure
+        if: failure() && steps.package.outcome == 'failure'
+        run: |
+          body="$(grep -m 10 -E 'error|Error|FAIL' build/ci/package.log | tr '\n' '|' | cut -c1-1200)"
+          if [ -z "$body" ]; then
+            body="$(tail -c 1200 build/ci/package.log | tr '\n' '|')"
+          fi
+          echo "::error title=Packaging failed::${body}"
+      - name: Read build label
+        id: version
+        run: echo "label=$(tr -d '[:space:]' < build/ci/ps4/lunaone-version.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LunaONE-PS4-${{ steps.version.outputs.label }}
+          # Only this label's files: a reused work directory keeps older packages,
+          # and an artifact must not carry the previous alpha.
+          path: |
+            build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg
+            build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg.sha256
+      - name: Build release notes
+        run: |
+          set -euo pipefail
+          label="$(tr -d '[:space:]' < build/ci/ps4/lunaone-version.txt)"
+          mkdir -p build/ci
+          printf '%s\n' "$GITHUB_SHA" > "build/ci/dist/build-commit.txt"
+          {
+            cat docs/release-notes/alpha.12.md
+            printf '\n### Built from\n\n'
+            printf 'branch `%s`, commit `%s`\n\n' "$GITHUB_REF_NAME" "$GITHUB_SHA"
+            printf '### Checksum\n\n```\n'
+            cat "build/ci/dist/LunaONE-PS4-${label}.pkg.sha256"
+            printf '```\n'
+          } > build/ci/release-body.md
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ps4-${{ steps.version.outputs.label }}
+          # Without this the tag is created at the repository's default branch,
+          # so the release page would link a tree that does not contain this
+          # build. alpha.10 and alpha.12 were published that way and are fixed
+          # by retargeting their refs.
+          target_commitish: ${{ github.sha }}
+          name: LunaONE PS4 ${{ steps.version.outputs.label }}
+          draft: false
+          # Every PS4 build so far is an alpha whose console behaviour is
+          # unverified, so the release is marked as a prerelease.
+          prerelease: true
+          make_latest: false
+          body_path: build/ci/release-body.md
+          files: |
+            build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg
+            build/ci/dist/LunaONE-PS4-${{ steps.version.outputs.label }}.pkg.sha256
+            build/ci/dist/build-commit.txt
+      - name: Store package in ps4-builds
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LABEL: ${{ steps.version.outputs.label }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git config --global user.name "LunaONE CI"
+          git config --global user.email "ci@users.noreply.github.com"
+          git clone --depth 1 --branch ps4-builds \
+            "https://x-access-token:${TOKEN}@github.com/${REPOSITORY}.git" builds
+          mkdir -p "builds/builds/ps4-${LABEL}"
+          cp "build/ci/dist/LunaONE-PS4-${LABEL}.pkg" \
+             "build/ci/dist/LunaONE-PS4-${LABEL}.pkg.sha256" \
+             "build/ci/dist/build-commit.txt" \
+             "builds/builds/ps4-${LABEL}/"
+          cd builds
+          git add "builds/ps4-${LABEL}"
+          if git diff --cached --quiet; then
+            echo "ps4-builds already has ${LABEL}"
+          else
+            git commit -m "Publish ${LABEL}"
+            git push
+          fi

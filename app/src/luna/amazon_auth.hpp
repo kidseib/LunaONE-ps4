@@ -41,6 +41,16 @@ struct AmazonMarket
 const std::vector<AmazonMarket>& AmazonMarkets();
 const AmazonMarket& FindAmazonMarket(const std::string& code);
 
+// Le pays d'une installation neuve : amazon.com (États-Unis). Alpha 9 utilisait
+// l'ordre du tableau, où la France était la première entrée, et toute valeur
+// inconnue ou vide retombait dessus : un joueur américain recevait amazon.fr/code.
+const AmazonMarket& DefaultAmazonMarket();
+
+// Le pays à utiliser : celui de l'appareil déjà enregistré s'il est encore
+// valide, sinon la préférence enregistrée, sinon DefaultAmazonMarket().
+// Permet de changer de pays sans réinstaller, avec une valeur par défaut sûre.
+std::string ResolveMarketCode(const std::string& saved_market, const std::string& preferred_market);
+
 // Paramètres d'une connexion en cours (PKCE + identité de l'appareil).
 struct PendingSignIn
 {
@@ -74,10 +84,16 @@ class AmazonAuth
   public:
     // Connexion par code Amazon : validation depuis n'importe quel navigateur, puis
     // enregistrement automatique. Ne sauvegarde rien : l'appelant vérifie l'annulation.
+    // |on_progress| reçoit chaque tentative de polling et le temps restant, pour
+    // que l'écran d'activation montre que la console attend toujours.
+    // |sleep_ms| est le sommeil d'un tick d'attente : nul en test, pour exécuter
+    // l'orchestration réelle sans horloge ni attente.
     static DeviceRegistration SignInWithCode(
         const std::string& market_code,
         const std::function<void(const DeviceCodeChallenge&)>& on_challenge,
-        const std::function<bool()>& is_cancelled);
+        const std::function<bool()>& is_cancelled,
+        const std::function<void(int attempt, int seconds_left)>& on_progress = {},
+        const std::function<void(int milliseconds)>& sleep_ms = {});
     // Prépare l'URL de la vraie page de connexion Amazon (OAuth 2 + PKCE).
     static PendingSignIn BeginSignIn(const std::string& market_code);
     // Extrait le code d'autorisation de l'URL finale (« …/ap/maplanding?…authorization_code=… »).
