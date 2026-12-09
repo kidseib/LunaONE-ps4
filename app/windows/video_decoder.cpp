@@ -231,6 +231,9 @@ class Transform
 
     void Drain()
     {
+        // A transform that keeps asking for a new output type would spin here for
+        // ever and never publish a picture; give up after a few tries instead.
+        int renegotiations = 0;
         for (;;)
         {
             MFT_OUTPUT_DATA_BUFFER output{};
@@ -248,6 +251,8 @@ class Transform
                 return;
             if (result == MF_E_TRANSFORM_STREAM_CHANGE)
             {
+                if (++renegotiations > 3)
+                    Check<DecodeOutputError>(E_FAIL, "Changement de format vidéo répété");
                 SelectOutput();
                 continue;
             }
