@@ -61,8 +61,10 @@ final class Artwork {
                 image.post(() -> {
                     if (key.equals(image.getTag())) image.setImageBitmap(bitmap);
                 });
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
                 // Keep the title visible if artwork is temporarily unavailable.
+                // Throwable, not Exception: an OutOfMemoryError while decoding a
+                // large cover used to kill this loader thread and the whole app.
             }
         });
     }
