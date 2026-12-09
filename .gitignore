@@ -92,3 +92,6 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# Release packages belong on the GitHub release page, not in the tree
+/builds/
