@@ -160,16 +160,27 @@ void RotateIfNeeded()
 
 void AppendLine(const std::string& line)
 {
-    PrepareAppStorage();
-    RotateIfNeeded();
-    std::ofstream stream(RuntimeJournalPath(), std::ios::app);
-    if (stream.is_open())
-        stream << line << '\n';
+    // Logging must never throw: this runs inside error handlers, and an exception
+    // here would replace the error being reported. A full, read-only or missing
+    // data directory costs the line, not the caller.
+    try
+    {
+        PrepareAppStorage();
+        RotateIfNeeded();
+        std::ofstream stream(RuntimeJournalPath(), std::ios::app);
+        if (stream.is_open())
+            stream << line << '\n';
+    }
+    catch (...) {}
+    // The readable copy is separate on purpose: it must still be written when the
+    // private journal cannot be.
+    try
     {
         std::lock_guard<std::mutex> lock(g_mirror_mutex);
         if (g_log_mirror.Active())
             g_log_mirror.Write(line);
     }
+    catch (...) {}
 }
 #else
 void WriteReadableLine(const std::string& line)
