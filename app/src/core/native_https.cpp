@@ -364,8 +364,10 @@ bool DecodeChunked(const std::string& input, std::string* out, std::string* erro
             size_text.resize(extension);
         size_text = Trim(size_text);
         char* end = nullptr;
+        errno = 0;
         const unsigned long size = std::strtoul(size_text.c_str(), &end, 16);
-        if (end == nullptr || *end != '\0')
+        // A huge chunk size saturates to ULONG_MAX instead of failing.
+        if (end == nullptr || *end != '\0' || errno == ERANGE)
         {
             *error = "parse:chunk_size";
             return false;
@@ -373,7 +375,8 @@ bool DecodeChunked(const std::string& input, std::string* out, std::string* erro
         position = line_end + 2;
         if (size == 0)
             return true;
-        if (position + size > input.size())
+        // Compare without adding: position + size wraps for a very large chunk.
+        if (size > input.size() - position)
         {
             *error = "parse:chunk_short";
             return false;
@@ -387,13 +390,28 @@ bool DecodeChunked(const std::string& input, std::string* out, std::string* erro
 
 bool ParseResponse(const std::string& raw, RawResponse* out, std::string* error)
 {
-    const std::size_t header_end = raw.find("\r\n\r\n");
+    // A proxy may answer "100 Continue" before the real response. Step over an
+    // interim header block instead of taking it for the answer.
+    std::size_t header_begin = 0;
+    std::size_t header_end = raw.find("\r\n\r\n");
+    while (header_end != std::string::npos)
+    {
+        const auto first_end = raw.find("\r\n", header_begin);
+        const auto stop = first_end == std::string::npos || first_end > header_end ? header_end : first_end;
+        const std::string first = raw.substr(header_begin, stop - header_begin);
+        const std::size_t space = first.find(' ');
+        const int code = space == std::string::npos ? 0 : std::atoi(first.c_str() + space + 1);
+        if (code < 100 || code >= 200)
+            break;
+        header_begin = header_end + 4;
+        header_end = raw.find("\r\n\r\n", header_begin);
+    }
     if (header_end == std::string::npos)
     {
         *error = "parse:no_headers";
         return false;
     }
-    const std::string head = raw.substr(0, header_end);
+    const std::string head = raw.substr(header_begin, header_end - header_begin);
     std::size_t line_end = head.find("\r\n");
     const std::string status_line = head.substr(0, line_end);
     const std::size_t space = status_line.find(' ');
@@ -564,8 +582,12 @@ struct TlsSession
 #else
         const auto written = ::send(descriptor, data, size, 0);
 #endif
-        if (written >= 0)
+        if (written > 0)
             return static_cast<int>(written);
+        // Zero means the peer closed: report the failure instead of spinning on
+        // WANT_WRITE against a dead socket until the deadline.
+        if (written == 0)
+            return MBEDTLS_ERR_NET_SEND_FAILED;
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
             return MBEDTLS_ERR_SSL_WANT_WRITE;
         return MBEDTLS_ERR_NET_SEND_FAILED;

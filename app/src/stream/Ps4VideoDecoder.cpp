@@ -780,6 +780,11 @@ class Ps4HardwareDecoder final : public VideoDecoder
         const auto* base = static_cast<const std::uint8_t*>(output.frameBuffer);
         const int pitch = static_cast<int>(output.pitchBytes ? output.pitchBytes : output.framePitch);
         if (!base || pitch < width) return {};
+        // The chroma plane starts one luma plane in. Check that the firmware buffer
+        // really holds it before the converter reads past the end.
+        const auto needed = static_cast<std::uint64_t>(pitch) * static_cast<std::uint64_t>(height) * 3 / 2;
+        if (output.frameBufferSize != 0 && static_cast<std::uint64_t>(output.frameBufferSize) < needed)
+            return {};
 
         const std::uint8_t* planes[4] {base, base + static_cast<std::size_t>(pitch) * height, nullptr, nullptr};
         const int strides[4] {pitch, pitch, 0, 0};

@@ -28,6 +28,11 @@ namespace lunaone::ps4
 {
 inline void DrawVideoFrame(std::span<std::uint32_t> output, const lunanx::video::Frame& frame)
 {
+    // A frame with no size would divide by zero (SIGFPE is not catchable), and a
+    // short pixel buffer would be read past its end.
+    if (frame.width < 1 || frame.height < 1 ||
+        frame.pixels.size() < static_cast<std::size_t>(frame.width) * frame.height * 4)
+        return;
     const int width = std::min(VideoOut::Width, VideoOut::Height * frame.width / frame.height);
     const int height = std::min(VideoOut::Height, VideoOut::Width * frame.height / frame.width);
     const int top = (VideoOut::Height - height) / 2;
