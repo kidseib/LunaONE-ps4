@@ -447,7 +447,18 @@ class Desktop final : public lunanx::ui::SceneHost
         target_->BeginDraw();
         target_->Clear(Color(0xff100d1d));
         ComPtr<ID2D1SolidColorBrush> brush;
-        target_->CreateSolidColorBrush(Color(0xffffffff), brush.GetAddressOf());
+        if (FAILED(target_->CreateSolidColorBrush(Color(0xffffffff), brush.GetAddressOf())) || !brush)
+        {
+            // A lost device or an allocation failure leaves no brush, and Draw()
+            // dereferences it: end the frame and rebuild it on the next tick.
+            if (target_->EndDraw() == D2DERR_RECREATE_TARGET)
+            {
+                target_.Reset();
+                bitmaps_.clear();
+                Redraw();
+            }
+            return;
+        }
         for (const auto& item : paints) Draw(item, brush.Get());
         if (target_->EndDraw() == D2DERR_RECREATE_TARGET)
         {
@@ -585,7 +596,15 @@ class Desktop final : public lunanx::ui::SceneHost
         target_->CreateBitmapFromWicBitmap(decoded->second.Get(), nullptr, bitmap.GetAddressOf());
         bitmaps_[address] = bitmap;
         while (bitmaps_.size() > kMaximumCachedArtwork)
-            bitmaps_.erase(bitmaps_.begin());
+        {
+            auto victim = bitmaps_.begin();
+            if (victim->first == address)
+            {
+                ++victim;
+                if (victim == bitmaps_.end()) break;
+            }
+            bitmaps_.erase(victim);
+        }
         return bitmap;
     }
 
@@ -618,7 +637,17 @@ class Desktop final : public lunanx::ui::SceneHost
                 }
                 decoded_[address] = picture;
                 while (decoded_.size() > kMaximumCachedArtwork)
-                    decoded_.erase(decoded_.begin());
+                {
+                    // Never drop the cover just stored: its address is still in
+                    // requested_, so it would never be fetched again.
+                    auto victim = decoded_.begin();
+                    if (victim->first == address)
+                    {
+                        ++victim;
+                        if (victim == decoded_.end()) break;
+                    }
+                    decoded_.erase(victim);
+                }
                 Redraw();
             });
         }
