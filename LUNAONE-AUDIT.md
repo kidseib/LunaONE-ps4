@@ -47,12 +47,32 @@ Applied on local `main`. Nothing is pushed. `ps4-port` and `ps4-builds` are unto
 
 Why these four are not complete:
 
-- **N5.** The suggested call, `SDL_GameControllerUpdate()`, also pumps events inside SDL2, so swapping it in would look like a fix and not be one. A real fix moves the controller update onto the GTK main loop, which changes the playback threading. Too big for a targeted pass.
+- **N5.** The suggested call, `SDL_GameControllerUpdate()`, also pumps events inside SDL2, so swapping it in would look like a fix and not be one. **Closed in the second pass below**, where the real cause turned up as a use-after-free (B2).
 - **N15.** A real guard means parsing the archive before extracting it. The SHA-256 check already refuses a tampered download, so this is hardening only.
 - **N13 (partly).** `.gitignore` now excludes `/builds/`, so no new packages enter the tree. The 143.7 MB already on `ps4-builds` was left alone, as instructed.
 - **N17 (partly).** The 1xx skip and the closed-socket fix are in. `AF_INET` was left as it is: `AF_UNSPEC` changes how the console connects, and no PS4 binary can be built or tested here.
 
 The four PS4-only files (`native_https.cpp`, `Ps4VideoDecoder.cpp`, `app/ps4/playback.hpp` and the Windows/Linux main files) could not be compiled on this machine. See section 7 for what was built.
+
+### Second pass — independent re-check
+
+Every fix above was re-read as if written by someone else, and the areas that had no compiler were read line by line.
+
+| # | New finding | Status | Commit |
+| --- | --- | --- | --- |
+| B1 | My own retry in `LoadImages()` never fired: nothing ever erases `requested_`, so `ImageReady()` never re-queued a failed cover | Fixed | `0e784e6` |
+| B2 | **Blocking.** Linux: the library timer kept running SDL and opening controllers *inside* `Play()`, while the player's thread owned SDL. After the player's `SDL_Quit()` the library used a freed controller handle | Fixed | `0e784e6` |
+| B3 | Windows: `CreateSolidColorBrush` result ignored, then `Draw()` dereferenced the null brush after a device loss | Fixed | `3bc8ea4` |
+| B4 | Windows and Linux: the new cache cap could evict the cover it had just stored, which is then never fetched again | Fixed | `3bc8ea4`, `0e784e6` |
+| B5 | Android: `nativeDownloadUpdate`'s catch handler called `Text()`, which can throw out of the JNI function | Fixed | `7669d92` |
+| B6 | Android: `nativeUpdateVersion()` ran outside the `try` in `checkForUpdates()` | Fixed | `e6b1f45` |
+| B7 | Android: `StopExploring()` only clears the cancel flag; the detached explore thread is not joined, so the S10 race is narrowed, not closed | **Open** | — |
+
+Re-checked and found correct, no change needed: the `Audio::Open()` indexed loop (`blocks_` really is `std::array<Block, 14>`), the `Drain()` renegotiation cap, the URL validation and `substr` guard, the PS4 chunk-size check and the 1xx loop in `ParseResponse`, `Ps4VideoDecoder::Convert`'s `frameBufferSize` guard, `DrawVideoFrame`'s zero-size guard, `Throw()`'s local references, and the IMF2DBuffer stride path in `Publish()` (a contiguous 2-D copy is packed, so `width_` is the right stride there).
+
+None of the six new fixes could be compiled here: every file involved needs GTK3, SDL2 with opus, the Android NDK or the Android SDK. They were checked by reading and by a brace-balance test on each edited file.
+
+**Second pass: 7 new bugs found, 6 fixed, 1 open (B7). Item N5 is now closed by B2's fix.**
 
 ---
 
